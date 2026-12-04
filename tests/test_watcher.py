@@ -13,6 +13,7 @@ import time
 import unittest
 from collections import deque
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith.profiles import Profile
 from bootsmith.watcher import (
     STATE_ABORTING,

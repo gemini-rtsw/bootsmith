@@ -23,9 +23,17 @@ services:
       # Configs live on the host and are editable there while the container
       # runs. Do not bake profiles into the image.
       - ./profiles:/data/profiles
+      # The event log, console history and deploy records (bootsmith.db).
+      # Keep it across upgrades; without it history is lost on restart.
+      - ./state:/data/state
 
     environment:
       BOOTSMITH_PROFILES_DIR: /data/profiles
+      BOOTSMITH_STATE_DIR: /data/state
+      # Optional: let agents report installed RPMs (POST /api/report), and
+      # read GitHub Actions of private repos.
+      BOOTSMITH_API_TOKEN: "${BOOTSMITH_API_TOKEN:-}"
+      BOOTSMITH_GITHUB_TOKEN: "${BOOTSMITH_GITHUB_TOKEN:-}"
 
     # Bootsmith only makes *outbound* telnet connections to WTI console
     # servers, so default bridge networking is fine. If a WTI sits on a

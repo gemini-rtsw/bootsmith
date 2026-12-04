@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bootsmith versions</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1><a href="/">Bootsmith</a> &middot; Versions</h1>
+    <p class="tagline">What is installed, what is newer in the RPM repo, and how to install it or go back.
+      Nothing here installs anything: every step is yours to run. &middot; <a href="/">back to systems</a></p>
+  </header>
+  <main class="help updates">
+    {% if not u.repo %}
+      <p class="banner warn-banner">No repo to check: BOOTSMITH_UPDATE_REPO is not set (the bootsmith unit sets it on the host).</p>
+    {% endif %}
+    {% if u.host_seen is none %}
+      <p class="banner warn-banner">The host has not recorded its installed packages yet
+        (<code>/var/lib/bootsmith/state/host-packages</code>). It is written at every start and after every dnf
+        transaction; to write it now: <code>sudo systemctl start bootsmith-packages</code>.</p>
+    {% endif %}
+
+    {% for it in u["items"] %}
+    <section class="pkg" id="{{ it.name }}">
+      <h2>{{ it.label }} <small><code>{{ it.name }}</code></small></h2>
+      <p>
+      {% if it.state == "update" %}<span class="state-update">Newer build available</span>
+      {% elif it.state == "current" %}<span class="state-current">Up to date</span>
+      {% elif it.state == "absent" %}<span class="state-other">Not installed on this host</span>
+      {% elif it.state == "unreachable" %}<span class="state-other">Could not read the repo: {{ it.note }}</span>
+      {% else %}<span class="state-other">Unknown: {{ it.note }}</span>{% endif %}
+      </p>
+
+      {% if it.installed %}
+      <table>
+        <tr><th>Installed</th><td><code>{{ it.installed.nvr }}</code>{% if it.installed.guessed %} (from the running image){% endif %}
+          {% if it.installed.built %}<br><small>built {{ it.installed.built|ts("%Y-%m-%d %H:%M") }}{% if it.installed.installed_at %}, installed {{ it.installed.installed_at|ts("%Y-%m-%d %H:%M") }}{% endif %}</small>{% endif %}</td></tr>
+        {% if it.name == "bootsmith" %}
+        <tr><th>Running</th><td><code>{{ it.running_image or "unknown" }}</code></td></tr>
+        {% endif %}
+        {% if it.newest %}
+        <tr><th>Newest in repo</th><td><code>{{ it.newest.nvr }}</code><br><small>built {{ it.newest.built|ts("%Y-%m-%d %H:%M") }}</small></td></tr>
+        {% endif %}
+      </table>
+      {% endif %}
+
+      {% if it.restart_pending %}
+        <p class="banner warn-banner">This build is installed but not running yet. It starts at the next
+          <code>sudo systemctl restart bootsmith</code>; the restart drops every open console, so pick a moment when nobody is booting a crate.</p>
+      {% endif %}
+
+      {% if it.state == "update" %}
+        {% if it.newer|length > 1 %}
+          <p>{{ it.newer|length }} builds are newer than the installed one; the steps install the newest.</p>
+        {% endif %}
+        {% if it.compare_url %}<p>What changed: <a href="{{ it.compare_url }}" target="_blank" rel="noopener">commits between the two builds on GitHub</a>.</p>{% endif %}
+        {% if it.note %}<p class="banner warn-banner">Note: {{ it.note }}.</p>{% endif %}
+
+        <h3>Install</h3>
+        {% if it.name == "bootsmith" %}
+<pre><code># 1. Fetch the image first, so the restart never waits on the registry
+#    (root has no GHCR login; software does)
+sudo -iu software docker pull {{ it.image }}
+
+# 2. Install the package. This does not restart Bootsmith: open consoles stay up.
+sudo dnf --disablerepo='*' --nogpgcheck {{ it.install_verb }} {{ it.newest.url }}
+sudo systemctl daemon-reload
+rpm -q bootsmith            # {{ it.newest.nvr }}
+
+# 3. When nobody is booting a crate (this drops every open console)
+sudo systemctl restart bootsmith
+systemctl status bootsmith --no-pager | head -5</code></pre>
+          <p>It worked when the footer of the main page shows <code>{{ it.image }}</code>. Hard-refresh the browser (Ctrl-Shift-R).</p>
+        {% else %}
+<pre><code>sudo dnf --disablerepo='*' --nogpgcheck {{ it.install_verb }} {{ it.newest.url }}
+rpm -q rpm-repo-mirror      # {{ it.newest.nvr }}
+systemctl status rpm-repo-mirror --no-pager | head -5</code></pre>
+          <p>The upgrade restarts the repo container: port 8081 is down for a few seconds, so do it when no
+            boot server is running dnf against it.</p>
+        {% endif %}
+        {% if it.install_verb == "downgrade" %}
+          <p><small>dnf calls this a downgrade only because older releases are ordered by their git hash; it is the newer build.</small></p>
+        {% endif %}
+
+        <h3>Roll back</h3>
+        {% if it.installed_url %}
+          <p>To go back to the build installed now (<code>{{ it.installed.nvr }}</code>):</p>
+          {% if it.name == "bootsmith" %}
+<pre><code>sudo dnf --disablerepo='*' --nogpgcheck {{ it.rollback_verb }} {{ it.installed_url }}
+sudo systemctl daemon-reload
+sudo systemctl restart bootsmith     # when nobody is booting a crate</code></pre>
+          <p>The old image is still on the host, so no pull is needed. Presets and the history in
+            <code>/var/lib/bootsmith/state</code> are kept either way.</p>
+          {% else %}
+<pre><code>sudo dnf --disablerepo='*' --nogpgcheck {{ it.rollback_verb }} {{ it.installed_url }}</code></pre>
+          {% endif %}
+          <p><small>Write the rollback line down before installing: once the new build is installed, this page lists the new one as installed.</small></p>
+        {% else %}
+          <p class="banner warn-banner">The installed build (<code>{{ it.installed.nvr }}</code>) is no longer in the repo,
+            so there is no RPM to roll back to from here. Find a copy of its RPM before you upgrade.</p>
+        {% endif %}
+      {% endif %}
+    </section>
+    {% endfor %}
+
+    <p><small>Checked against <code>{{ u.repo or "no repo" }}</code>. "Newer" means built later. Builds for another EL are not offered.
+      The repo listing is cached for a minute.</small></p>
+  </main>
+  <script>
+    // A Copy button on every command block.
+    document.querySelectorAll("main pre").forEach((pre) => {
+      const wrap = document.createElement("div"); wrap.className = "cmd";
+      pre.parentNode.insertBefore(wrap, pre); wrap.appendChild(pre);
+      const b = document.createElement("button"); b.type = "button"; b.className = "copy"; b.textContent = "Copy";
+      b.onclick = () => {
+        const text = pre.textContent;
+        const done = () => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1200); };
+        if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done, () => {}); return; }
+        const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
+        try { document.execCommand("copy"); done(); } catch (_) {}
+        ta.remove();
+      };
+      wrap.insertBefore(b, pre);
+    });
+  </script>
+</body>
+</html>

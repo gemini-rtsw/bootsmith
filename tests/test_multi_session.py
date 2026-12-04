@@ -13,6 +13,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith import profiles as profiles_mod
 from bootsmith import session as session_mod
 from bootsmith import vxworks as vxworks_mod
@@ -40,7 +41,7 @@ class FakeTransport:
 
 
 class FakeWatcher:
-    def __init__(self, transport, profile):
+    def __init__(self, transport, profile, on_state_change=None):
         self.profile = profile
 
     def start(self):

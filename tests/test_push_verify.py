@@ -12,6 +12,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith import vxworks as vxworks_mod
 from bootsmith.app import create_app
 from bootsmith.profiles import Profile, TerminalServer

@@ -49,6 +49,25 @@ sudo systemctl enable --now bootsmith
 Set the host port in `/etc/sysconfig/bootsmith` (default 8080). The new image
 takes effect on the next `systemctl restart bootsmith`.
 
+### Updates: a notice, never automatic
+
+Nothing installs or upgrades itself. Bootsmith checks the RPM repo
+(`BOOTSMITH_UPDATE_REPO`, set by the unit to `http://<host>:8081/rpm-repo/`)
+for newer builds of `bootsmith` and `rpm-repo-mirror` for this host's EL. When
+there is one, the header link **Versions** becomes **Update available**; the
+`/updates` page shows installed vs newest, the commits in between, and the
+exact `dnf` lines to install it and to roll back. "Newer" means built later.
+
+The app runs in a container, so the host's installed versions come from
+`/var/lib/bootsmith/state/host-packages`, written by
+`/usr/libexec/bootsmith/host-packages` (`rpm -q` only) before every start and
+after every dnf transaction by `bootsmith-packages.path` (started by the
+bootsmith unit; inotify on dnf's history database, no polling).
+
+Releases are `<n>.<build time>.git<hash>` so later builds always sort higher
+for dnf; older `-3.git<hash>` builds were ordered by hash, and the page says
+`downgrade` when dnf needs that word.
+
 ### Presets are a git repo
 
 `/var/lib/bootsmith/profiles` is a clone of
@@ -175,6 +194,71 @@ EPICS IOC or sitting at the boot loader. Bootsmith does **not** power-cycle the 
 4. Bootsmith watches for the boot banner and spams an abort character during the countdown.
 5. On catch: it auto-detects the loader, reads current parameters, lets you edit, writes back, and verifies.
 6. On miss: it tells you, and you can reboot again.
+
+## History, RPMs and the diagram
+
+Bootsmith keeps its own record in `bootsmith.db` in the state directory
+(`BOOTSMITH_STATE_DIR` / `--state-dir`; `/var/lib/bootsmith/state` for the RPM,
+`./state` for compose, `~/.bootsmith/state` from source). Mount it as a volume:
+without one, history is kept in memory only and the page says so.
+
+- **Console history.** Each console's output is saved with timestamps, once per
+  connection however many tabs share it, and replayed when you reconnect.
+  Colored banners mark REBOOT, BOOT SENT, connect/disconnect and parameter
+  pushes. `/console/log?host=&port=` reads it (add `&format=txt` to download).
+- **Event log.** Every connect, reboot, push (written and read back), preset
+  edit (old and new values), connection change and install, with time and who
+  (`X-Forwarded-User` if a proxy sets it, else the client address). Per system
+  and global: `/log`, `/log?system=ECS`, `/api/events`.
+- **Deploy info.** A preset may carry a `deploy` block (left out of the file when
+  empty): `package` (RPM name), `server`, `install_path`, `repo` (RPM repo base
+  URL), `github` (`owner/repo`), `workflow`, `el` (`el8`/`el9`). Edit it under
+  *Edit preset > Deploy*. The repo keeps el8 and el9 builds in one flat folder,
+  so only builds for the server's EL count as available; `el` defaults to the
+  EL of the installed build.
+- **Installed / booted.** Installed = the RPM on the boot server (what the crate
+  loads next boot); booted = what it last loaded. Installed is kept per boot
+  server (every preset that boots from that server shows it), booted per
+  system. Recorded by hand (*Record as installed* in the diagram) or by the
+  server itself: `POST /api/report` with `Authorization: Bearer
+  $BOOTSMITH_API_TOKEN` and
+  `{"server":"mkotcsboot-lv1","packages":[{"package":"scs_mk","nvr":"scs_mk-2.11-8.git7d40b15.el9"}]}`
+  (refused unless `BOOTSMITH_API_TOKEN` is set; packages no preset installs
+  from that server come back as `ignored`; the answer lists what Bootsmith
+  `wanted` from that server). The `bootsmith-agent` RPM does this for you (see
+  *Boot-server agent* below). Booted is noted when bootsmith sends Boot (from
+  that preset's server), or when the crate boots by itself and all its
+  presets point at the same build. Earlier installs are kept as the roll-back
+  list.
+- **Boot-server agent.** `agent/`, packaged as `bootsmith-agent` (a subpackage
+  of this spec; it does not need `bootsmith`). `bootsmith-report` runs right
+  after every dnf transaction (`bootsmith-report.path` watches dnf's history
+  database with inotify: no polling) and once a day from
+  `bootsmith-report.timer` as a check-in. Enable both:
+  `systemctl enable --now bootsmith-report.path bootsmith-report.timer`. Read-only on the host, standard-library
+  Python. It sends, per package Bootsmith wants from that server: the installed
+  build, its install time and files changed since install (`rpm -V`, config
+  and doc files left out). It also sends OS/EL, kernel, uptime, free disk
+  (`DISK_PATHS`), the state of `SERVICES` (systemd units) and `CONTAINERS`
+  (e.g. `nfsv2-tcs`), and wanted packages that are not installed. New presets
+  are picked up from Bootsmith's `wanted` answer, so the host's settings rarely
+  change. Bootsmith shows problems on the preset and the diagram (changed
+  files, disk over 90%, a service down, a missing package, no report for 30
+  minutes) and logs each new one as a `server_problem` event. Settings:
+  `/etc/sysconfig/bootsmith-report` (root-only; holds the token).
+  `bootsmith-report --dry-run` prints the report without sending it.
+  On `mkoswgdkr-lv1` the RPM repo's port can carry the reports, so boot
+  servers need nothing opened beyond what dnf already uses: enable the
+  rpm-repo-mirror `bootsmith-report` rule and set
+  `BOOTSMITH_URL=http://mkoswgdkr-lv1:8081/bootsmith`.
+- **Diagram.** `/diagram` and `/diagram/<system>` (buttons on every system and at
+  the top) draw GitHub Actions -> RPM repo -> boot server -> boot choice ->
+  console from the deploy info, reading GitHub's Actions API and the repo's
+  `repodata` (gzip or zstd) read-only, cached for a minute. Set
+  `BOOTSMITH_GITHUB_TOKEN` for private repos. A failed lookup is a state on the
+  diagram, not an error. Install / downgrade commands are shown to copy;
+  bootsmith does not run anything on the boot server.
+- `GET /api/systems[?fetch=1]` returns every boot choice with its deploy state.
 
 ## Profiles
 

@@ -1,0 +1,13 @@
+# Reports to Bootsmith when dnf finishes a transaction on this boot server
+# (an IOC build installed, upgraded, downgraded or removed). dnf writes its
+# history database once per transaction; the report itself never touches it,
+# so it cannot trigger itself. inotify: no CPU while nothing happens.
+[Unit]
+Description=Report to Bootsmith after each dnf transaction
+
+[Path]
+PathChanged=/var/lib/dnf/history.sqlite
+Unit=bootsmith-report.service
+
+[Install]
+WantedBy=paths.target

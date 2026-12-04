@@ -1,0 +1,20 @@
+# Sends this boot server's installed IOC builds and health to Bootsmith.
+# Started by bootsmith-report.path after each dnf transaction and once a day
+# by bootsmith-report.timer.
+[Unit]
+Description=Report installed IOC packages to Bootsmith
+Documentation=https://github.com/gemini-rtsw/bootsmith
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Let dnf finish writing; several changes in a row then make one report.
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/bin/bootsmith-report --quiet --if-configured
+# Read-only on this machine, apart from remembering which packages
+# Bootsmith asked for. rpm -V and docker inspect need root.
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=300
+StateDirectory=bootsmith-agent

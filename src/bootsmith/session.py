@@ -5,6 +5,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Optional
 
+from . import profiles as profiles_mod
+from . import store
+from .consolelog import ConsoleRecorder
 from .profiles import Profile, TerminalServer
 from .transport import TelnetTransport
 from .watcher import BannerWatcher
@@ -57,6 +60,8 @@ class Session:
     # push_lock serializes push/read-params on this transport so two
     # concurrent clicks never run two dialogue walks against it at once.
     push_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Records the console to the store; shared by every viewer of the port.
+    recorder: Optional[ConsoleRecorder] = None
     push_job: dict = field(default_factory=_new_push_job)
     push_job_lock: threading.Lock = field(default_factory=threading.Lock)
     cnfg_job: dict = field(default_factory=_new_cnfg_job)
@@ -183,6 +188,7 @@ class SessionManager:
             shared = any(s.transport is sess.transport for s in self._sessions.values())
         if not shared:
             sess.watcher.stop()
+            self._stop_recorder(sess, "last viewer left")
             sess.transport.close()
 
     def open(self, sid: str, profile: Profile, terminal_server: TerminalServer) -> Session:
@@ -199,6 +205,7 @@ class SessionManager:
                     transport=other.transport,
                     watcher=other.watcher,
                     push_lock=other.push_lock,
+                    recorder=other.recorder,
                 )
                 self._sessions[sid] = sess
             else:
@@ -225,13 +232,18 @@ class SessionManager:
             if cancel.is_set():
                 transport.close()
                 raise ConnectCancelled("Connect cancelled.")
-            watcher = BannerWatcher(transport, profile)
+            recorder = self._start_recorder(transport, profile, terminal_server)
+            watcher = BannerWatcher(
+                transport, profile,
+                on_state_change=recorder.on_watcher_state if recorder else None,
+            )
             watcher.start()
             sess = Session(
                 profile=profile,
                 terminal_server=terminal_server,
                 transport=transport,
                 watcher=watcher,
+                recorder=recorder,
             )
             with self._lock:
                 self._sessions[sid] = sess
@@ -259,6 +271,31 @@ class SessionManager:
 
         threading.Thread(target=_bump, name="auto-prompt", daemon=True).start()
         return sess
+
+    @staticmethod
+    def _start_recorder(transport, profile: Profile, ts: TerminalServer):
+        """Begin logging this console. Never fails the connect: a console
+        with no history is better than no console."""
+        try:
+            rec = ConsoleRecorder(
+                transport, ts.host, ts.port,
+                system=profiles_mod.system_of(profile), preset=profile.name,
+            )
+            rec.start(reconnect_note=f"console opened for {profile.name}")
+            return rec
+        except Exception as e:  # noqa: BLE001
+            import sys
+            print(f"[session] console log not started for {ts.host}:{ts.port}: {e}",
+                  file=sys.stderr, flush=True)
+            return None
+
+    @staticmethod
+    def _stop_recorder(sess: Session, why: str) -> None:
+        if sess.recorder is not None:
+            try:
+                sess.recorder.stop(why)
+            except Exception:  # noqa: BLE001
+                pass
 
     def cancel_connect(self, sid: str) -> bool:
         """Stop this browser's in-flight connect. True if one was running."""
@@ -346,6 +383,7 @@ class SessionManager:
                 continue
             closed.add(id(s.transport))
             s.watcher.stop()
+            self._stop_recorder(s, f"disconnect all{(' by ' + by) if by else ''}")
             s.transport.close()
         return len(victims)
 

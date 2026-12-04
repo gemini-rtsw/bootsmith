@@ -1,0 +1,3 @@
+<button type="button" class="edit-toggle{{ ' builds-newer' if n }}"
+        onclick="bsOverlay('/builds/{{ system }}/{{ preset|urlencode }}', '{{ system }}: {{ package }} builds')"
+        title="{% if n %}{{ n }} newer build{{ 's' if n != 1 }} of {{ package }} in the repo than the one installed. {% endif %}Every build of {{ package }}, newest first, against what the boot server has, with the commands to install one">Builds{% if n %} &middot; {{ n }} newer{% endif %}</button>

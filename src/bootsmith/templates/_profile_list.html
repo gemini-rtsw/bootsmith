@@ -51,12 +51,46 @@
   </div>
 {%- endmacro %}
 
+{# Where this boot choice's software comes from; saved in the preset as `deploy`. #}
+{% macro deploy_fields(dep) -%}
+  <h4>Deploy</h4>
+  <p class="hint">Where the software for this boot choice comes from and lands. Bootsmith uses it to show the RPM that will boot and to draw the path back to GitHub. All optional.</p>
+  <input type="hidden" name="deploy_sent" value="1">
+  <div class="grid">
+    <label title="RPM name as rpm -q prints it, e.g. ecs_mk">RPM package
+      <input name="deploy_package" value="{{ dep.get('package', '') }}" placeholder="ecs_mk" spellcheck="false" autocomplete="off"></label>
+    <label title="The host the crate boots from, where the RPM is installed">Boot server
+      <input name="deploy_server" value="{{ dep.get('server', '') }}" placeholder="mkotcsboot-lv1" spellcheck="false" autocomplete="off"></label>
+    <label title="Where the RPM puts its files on that server">Install path
+      <input name="deploy_install_path" value="{{ dep.get('install_path', '') }}" placeholder="/gem_base/epics/ioc/ecs_mk" spellcheck="false" autocomplete="off"></label>
+    <label title="The boot server's EL version. The repo mixes el8 and el9 builds in one folder; only builds for this EL count. Blank: taken from the installed build.">EL
+      <input name="deploy_el" value="{{ dep.get('el', '') }}" placeholder="el8" spellcheck="false" autocomplete="off" size="4"></label>
+  </div>
+  <div class="grid">
+    <label title="Base URL of the RPM repo the boot server installs from (its repodata is read to see what is available)">RPM repo URL
+      <input name="deploy_repo" value="{{ dep.get('repo', '') }}" placeholder="http://mkoswgdkr-lv1:8081/rpm-repo/" spellcheck="false" autocomplete="off"></label>
+    <label title="owner/repo whose GitHub Actions build the RPM">GitHub repo
+      <input name="deploy_github" value="{{ dep.get('github', '') }}" placeholder="gemini-rtsw/ecs_mk" spellcheck="false" autocomplete="off"></label>
+    <label title="Workflow file to watch, e.g. ci.yml. Blank watches every workflow.">Workflow (optional)
+      <input name="deploy_workflow" value="{{ dep.get('workflow', '') }}" placeholder="ci.yml" spellcheck="false" autocomplete="off"></label>
+  </div>
+{%- endmacro %}
+
 <section class="profiles">
   <div class="row systems-header">
     <h2>Systems</h2>
     <button type="button" class="edit-toggle" style="margin-left:auto;"
+            onclick="bsOverlay('/diagram', 'All systems: path from GitHub to each crate')"
+            title="Draw the path from GitHub Actions through the RPM repo and boot server to every crate, with what is known at each step">Diagram (all)</button>
+    <button type="button" class="edit-toggle"
+            onclick="bsOverlay('/log', 'Log: everything that happened')"
+            title="Everything that happened on every system, newest first">Log (all)</button>
+    <button type="button" class="edit-toggle"
             onclick="bsOpenModal('new-system')">+ New system</button>
   </div>
+  {% if not history_kept %}
+    <p class="banner warn-banner">History is only kept in memory: the state directory is not writable, so logs and console history are lost on restart. Mount a volume at BOOTSMITH_STATE_DIR (see Help).</p>
+  {% endif %}
   {# Each system has three parts:
      Connect     - one button per console (WTI port); opens with the
                    console's first preset, switch presets in the session.
@@ -82,6 +116,22 @@
           {% if ns.unset %}<span class="unset" title="These presets have no system field yet; their system is read from the name until it is set.">system not set on {{ ns.unset }}</span>{% endif %}
         </summary>
 
+        {# ---------------- Status / history ---------------- #}
+        {% set st = sys_status.get(sys.name, {}) %}
+        <div class="row sys-status">
+          <span class="meta" title="From bootsmith's saved history. It sees a board only while someone has its console open.">
+            console output {{ st.get("last_output")|ago }}
+            &middot; reboot seen {{ st.get("last_reboot")|ago }}
+            &middot; last boot sent {{ st.get("last_boot")|ago }}
+          </span>
+          <button type="button" class="edit-toggle"
+                  onclick="bsOverlay('/diagram/{{ sys.name }}', '{{ sys.name }}: path from GitHub to the crate')"
+                  title="What {{ sys.name }} would change: which server, where it installs, which repos, back to GitHub">Diagram</button>
+          <button type="button" class="edit-toggle"
+                  onclick="bsOverlay('/log?system={{ sys.name }}', '{{ sys.name }} log')"
+                  title="Everything that happened on {{ sys.name }}: reboots, pushes, installs, edits">Log</button>
+        </div>
+
         {# ---------------- Connect ---------------- #}
         <h4 class="presets-heading">Connect</h4>
         {% for c in sys.connections %}
@@ -102,6 +152,8 @@
                 <button type="submit" class="primary" title="Connect to {{ c.name }} ({{ c.host }}:{{ c.port }})">Connect</button>
                 <span class="connection-name">{{ c.name }}</span>
                 <span class="meta">{{ c.host }}:{{ c.port }}</span>
+                <a class="edit-toggle" href="/console/log?host={{ c.host }}&port={{ c.port }}" target="_blank" rel="noopener"
+                   title="Everything this console showed, with times; kept across reconnects">Console log</a>
                 {% if n %}<span class="in-use">&#9679; open in {{ n }} tab{{ "" if n == 1 else "s" }}; connecting joins it</span>{% endif %}
                 <span class="htmx-indicator connecting">Connecting&hellip; (up to ~40&nbsp;s if the port is busy)
                   <button type="button" class="cancel-connect" onclick="bsCancelConnect(this)" title="Stop trying to connect">Cancel</button>
@@ -157,6 +209,21 @@
                   <button type="submit" class="danger" title="Delete {{ p.name }} from the server (asks first). Git history keeps the old file once committed.">Delete</button>
                 </form>
               </div>
+              {% if p.deploy and p.deploy.package %}
+                {% set inst = deployed.get(installed_key(sys.name, p.deploy), {}).get(p.deploy.package, {}).get("installed") %}
+                {% set d = {"installed": inst, "booted": deployed.get(sys.name, {}).get(p.deploy.package, {}).get("booted")} %}
+                <div class="rpm-line">
+                  <span class="rpm-pkg" title="RPM this boot choice boots{% if p.deploy.server %} from {{ p.deploy.server }}{% endif %}">{{ p.deploy.package }}</span>
+                  {% if d.get("installed") %}
+                    <span class="rpm-inst" title="Installed on the boot server (so loaded at the next reboot)">installed {{ d.installed.nvr|short_nvr(p.deploy.package) }}</span>
+                  {% else %}<span class="meta">installed: unknown</span>{% endif %}
+                  {% if d.get("booted") %}
+                    <span class="{{ 'rpm-stale' if d.get('installed') and d.installed.nvr != d.booted.nvr else 'rpm-boot' }}"
+                          title="What the crate last booted ({{ d.booted.ts|ago }})">booted {{ d.booted.nvr|short_nvr(p.deploy.package) }}{% if d.get("installed") and d.installed.nvr != d.booted.nvr %} &mdash; reboot to load {{ d.installed.nvr|short_nvr(p.deploy.package) }}{% endif %}</span>
+                  {% endif %}
+                  {% if p.deploy.server %}<span hx-get="/builds/{{ sys.name }}/{{ p.name|urlencode }}/button" hx-trigger="load" hx-swap="outerHTML">{% with n=0, system=sys.name, preset=p.name, package=p.deploy.package %}{% include "_builds_button.html" %}{% endwith %}</span>{% endif %}
+                </div>
+              {% endif %}
               {% if p.boot_params %}
                 <details class="params-view">
                   <summary title="Show the boot parameters saved in this preset">View params</summary>
@@ -188,6 +255,7 @@
                         {{ c.name }} <span class="meta">{{ c.host }}:{{ c.port }}</span></label>
                     {% endfor %}
                   </div>
+                  {{ deploy_fields(p.deploy or {}) }}
                   {{ params_block(p.name, p.loader_hint, p.boot_params) }}
                 </form>
                </div>
@@ -212,6 +280,7 @@
                   {{ c.name }} <span class="meta">{{ c.host }}:{{ c.port }}</span></label>
               {% endfor %}
             </div>
+            {{ deploy_fields({}) }}
             {{ params_block("new-" ~ sys.name, "", {}) }}
           </form>
          </div>

@@ -12,6 +12,7 @@ dependencies = [
     "flask-sock>=0.7",
     "gunicorn>=21.0",
     "gevent>=23.0",
+    "zstandard>=0.22",   # reads zstd-compressed RPM repo metadata (el9 createrepo_c default)
 ]
 
 [project.scripts]

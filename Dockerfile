@@ -13,7 +13,8 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     HOME=/tmp \
-    BOOTSMITH_PROFILES_DIR=/data/profiles
+    BOOTSMITH_PROFILES_DIR=/data/profiles \
+    BOOTSMITH_STATE_DIR=/data/state
 
 WORKDIR /app
 
@@ -22,12 +23,12 @@ WORKDIR /app
 # its gevent worker still imports it, so without it the container exits at start.
 COPY pyproject.toml ./
 RUN pip install --no-cache-dir \
-    "flask>=3.0" "flask-sock>=0.7" "gunicorn>=21.0" "gevent>=23.0" packaging
+    "flask>=3.0" "flask-sock>=0.7" "gunicorn>=21.0" "gevent>=23.0" "zstandard>=0.22" packaging
 
 COPY src ./src
 RUN pip install --no-cache-dir --no-deps . \
-    && mkdir -p /data/profiles \
-    && chmod 777 /data/profiles
+    && mkdir -p /data/profiles /data/state \
+    && chmod 777 /data/profiles /data/state
 
 EXPOSE 8080
 

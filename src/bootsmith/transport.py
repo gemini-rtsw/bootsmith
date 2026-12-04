@@ -104,7 +104,44 @@ class TransportStatus:
     last_recv_at: float | None = None
 
 
-class WTITransport:
+
+class _InjectMixin:
+    """Lets bootsmith put its own text (a REBOOT marker, the saved history)
+    into a transport's ring buffer and live subscribers, as if the board had
+    sent it. Needs the transport's _lock/_ring/_ring_len/_ring_max/_subscribers."""
+
+    def seed_history(self, data: bytes) -> None:
+        """Keep saved console history (from earlier sessions) for the browser
+        view. It is deliberately NOT put in the ring: the ring, snapshot() and
+        subscribe() carry only bytes this connection received, so the board
+        watcher and the boot/push dialogues never react to an old banner or
+        prompt (an old "Press any key to stop auto-boot" in the ring would
+        make the watcher send abort keys to a crate that is not booting)."""
+        with self._lock:
+            self._saved = bytes(data or b"")
+
+    def saved_history(self) -> bytes:
+        """Saved history from earlier sessions, for display only."""
+        with self._lock:
+            return getattr(self, "_saved", b"")
+
+    def inject(self, data: bytes) -> None:
+        """Add bootsmith-generated text to the ring and every subscriber."""
+        if not data:
+            return
+        with self._lock:
+            self._ring.append(data)
+            self._ring_len += len(data)
+            self._trim_ring()
+            for q in self._subscribers:
+                q.append(data)
+
+    def _trim_ring(self) -> None:
+        while self._ring_len > self._ring_max and self._ring:
+            old = self._ring.popleft()
+            self._ring_len -= len(old)
+
+class WTITransport(_InjectMixin):
     """TCP transport to a WTI console port.
 
     Background reader thread pushes received bytes into a ring buffer and a
@@ -354,7 +391,7 @@ class WTITransport:
 # `WTITransport` type hints keep working — both classes have the same
 # public interface (open/close/write/subscribe/unsubscribe/snapshot/status).
 # To switch back to the raw-socket transport, alias Transport = WTITransport.
-class TelnetTransport:
+class TelnetTransport(_InjectMixin):
     """Transport that wraps Python's stdlib telnetlib.
 
     Same public interface as WTITransport (open / close / write /

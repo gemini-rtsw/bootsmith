@@ -43,6 +43,22 @@
     </form>
   </div>
 
+  {% if profile.deploy and profile.deploy.package %}
+    <div class="rpm-line" title="From bootsmith's records; the Diagram shows the whole path">
+      <span class="rpm-pkg">{{ profile.deploy.package }}</span>
+      {% if installed %}<span class="rpm-inst">installed {{ installed.nvr|short_nvr(profile.deploy.package) }}</span>{% else %}<span class="meta">installed: unknown</span>{% endif %}
+      {% if booted %}<span class="{{ 'rpm-stale' if installed and installed.nvr != booted.nvr else 'rpm-boot' }}">booted {{ booted.nvr|short_nvr(profile.deploy.package) }}{% if installed and installed.nvr != booted.nvr %} &mdash; reboot to load {{ installed.nvr|short_nvr(profile.deploy.package) }}{% endif %}</span>{% endif %}
+      {% if profile.deploy.server %}<span hx-get="/builds/{{ system }}/{{ profile.name|urlencode }}/button" hx-trigger="load" hx-swap="outerHTML">{% with n=0, system=system, preset=profile.name, package=profile.deploy.package %}{% include "_builds_button.html" %}{% endwith %}</span>{% endif %}
+      <button type="button" class="edit-toggle" onclick="bsOverlay('/diagram/{{ system }}', '{{ system }}: path from GitHub to the crate')">Diagram</button>
+      <a class="edit-toggle" href="/console/log?host={{ terminal_server.host }}&port={{ terminal_server.port }}" target="_blank" rel="noopener">Console log</a>
+    </div>
+  {% else %}
+    <div class="rpm-line">
+      <button type="button" class="edit-toggle" onclick="bsOverlay('/diagram/{{ system }}', '{{ system }}: path from GitHub to the crate')">Diagram</button>
+      <a class="edit-toggle" href="/console/log?host={{ terminal_server.host }}&port={{ terminal_server.port }}" target="_blank" rel="noopener">Console log</a>
+    </div>
+  {% endif %}
+
   <div class="status-bar">
     <span id="status-state" class="state-pill" title="Where the crate is: waiting for a reboot, at its boot prompt (push allowed), or running its OS.">connecting</span>
     <span id="status-loader"></span>

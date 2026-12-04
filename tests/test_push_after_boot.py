@@ -10,6 +10,7 @@ import threading
 import unittest
 from collections import deque
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith.app import create_app
 from bootsmith.profiles import Profile, TerminalServer
 from bootsmith.session import Session
@@ -121,7 +122,7 @@ class HelpAndTooltipTests(unittest.TestCase):
         html = create_app().test_client().get("/help").get_data(as_text=True)
         for needle in ("Using bootsmith", "Saving presets to git", "git push",
                        "Rolling out a new version", "systemctl restart bootsmith",
-                       "{{.Image}}"):
+                       "/updates", "Builds"):
             self.assertIn(needle, html)
 
     def test_boot_param_labels_have_hover_help(self):

@@ -17,6 +17,7 @@
       <a href="#use">Using bootsmith</a>
       <a href="#states">Console states</a>
       <a href="#presets">Presets and connections</a>
+      <a href="#history">History, RPMs and the diagram</a>
       <a href="#git">Saving presets to git</a>
       <a href="#rollout">Rolling out a new version</a>
       <a href="#trouble">Troubleshooting</a>
@@ -151,43 +152,77 @@ git checkout main</code></pre>
 
     <section id="rollout">
       <h2>Rolling out a new version of bootsmith</h2>
+      <p>Nothing updates by itself. When the RPM repo has a newer build of
+        bootsmith or of the RPM mirror, the <strong>Versions</strong> link at the top
+        of the main page turns into <strong>Update available</strong>. Click it: the
+        <a href="/updates">Versions page</a> shows what is installed, what is newer,
+        a link to the commits in between, and the exact commands to install it and
+        to roll back. Copy the rollback line before you install.</p>
       <p>Code is in <a href="https://github.com/gemini-rtsw/bootsmith">github.com/gemini-rtsw/bootsmith</a>.
         Merging a pull request to main makes gemini-rtsw-ci build an RPM and a
         container image named after the <strong>merge commit</strong>:
-        <code>bootsmith-0.1.0-3.git&lt;hash&gt;.el9.noarch.rpm</code> and
-        <code>ghcr.io/gemini-rtsw/bootsmith:0.1.0-git&lt;hash&gt;</code>. Wait for
-        the Actions run to finish, then on mkoswgdkr-lv1:</p>
-<pre><code># 1. Refresh the local RPM mirror (port 8081)
-docker pull ghcr.io/gemini-rtsw/rpm-repo:latest
-docker rm -f rpm-repo
-docker run -d --name rpm-repo --restart unless-stopped -p 8081:8080 \
-  --log-opt max-size=10m --log-opt max-file=3 ghcr.io/gemini-rtsw/rpm-repo:latest
-docker exec rpm-repo sh -c 'ls /usr/share/nginx/html/rpm-repo/ | grep bootsmith'
-
-# 2. Install the RPM
-sudo dnf --disablerepo='*' install --nogpgcheck \
-  http://localhost:8081/rpm-repo/bootsmith-0.1.0-3.git&lt;hash&gt;.el9.noarch.rpm
-rpm -q bootsmith
-
-# 3. Pull the image and restart (the RPM does neither)
-docker pull ghcr.io/gemini-rtsw/bootsmith:0.1.0-git&lt;hash&gt;
-sudo systemctl daemon-reload &amp;&amp; sudo systemctl restart bootsmith
-docker ps --format '{{ '{{' }}.Image{{ '}}' }}' --filter name=bootsmith
-sudo journalctl -u bootsmith -n 20 --no-pager</code></pre>
-      <p>It worked when <code>rpm -q</code> and <code>docker ps</code> both end in
-        <code>git&lt;hash&gt;</code> and the journal ends with
-        <code>Listening at: http://0.0.0.0:8080</code>. The footer of this page
-        shows the running image. Then hard-refresh the browser (Ctrl-Shift-R).</p>
+        <code>bootsmith-0.1.0-4.&lt;build time&gt;.git&lt;hash&gt;.el9.noarch.rpm</code> and
+        <code>ghcr.io/gemini-rtsw/bootsmith:0.1.0-git&lt;hash&gt;</code>. The mirror on
+        port 8081 picks the new repo up within a minute; then the notice appears.</p>
       <ul>
-        <li><strong>Check nobody is mid-boot first:</strong> the restart drops every open console.</li>
-        <li><strong>dnf refuses with "a higher version is already installed"?</strong>
-          rpm sorts the hash as text, so a newer build can look older. Use
-          <code>sudo dnf --disablerepo='*' downgrade --nogpgcheck &lt;same url&gt;</code>.
-          Run <code>install</code> first; only use <code>downgrade</code> when dnf says so.</li>
-        <li><strong>Image pull times out</strong> (<code>dial tcp ...:443: i/o timeout</code>):
-          run it again; GHCR has several addresses and one is sometimes unreachable.</li>
-        <li><strong>Rollback:</strong> install the previous RPM the same way, pull its image, restart.</li>
+        <li><strong>Installing the package does not restart bootsmith.</strong> The new
+          version starts at <code>sudo systemctl restart bootsmith</code>, which drops every
+          open console: check nobody is mid-boot first. Until then the Versions page says
+          "installed but not running yet".</li>
+        <li><strong>Pull the image before the restart</strong> (the page gives the line, run as
+          <code>software</code>, which has the GHCR login). A pull that times out
+          (<code>dial tcp ...:443: i/o timeout</code>) can just be run again.</li>
+        <li><strong>"install" or "downgrade"?</strong> The page picks the one dnf accepts. Builds
+          before 0.1.0-4 are ordered by their git hash, so a newer one of those can need
+          <code>downgrade</code>; from 0.1.0-4 on, the build time in the release keeps them in order.</li>
+        <li><strong>It worked</strong> when <code>rpm -q bootsmith</code> and the footer of the
+          main page end in the new <code>git&lt;hash&gt;</code>. Then hard-refresh the browser (Ctrl-Shift-R).</li>
       </ul>
+    </section>
+
+    <section id="history">
+      <h2>History, RPMs and the diagram</h2>
+      <p>Bootsmith keeps a record so you can always see what happened and what is running.
+        It is saved on the server (<code>/var/lib/bootsmith/state</code>), so it survives
+        reconnecting, reloading the page and restarting bootsmith.</p>
+      <ul>
+        <li><strong>Console history.</strong> Everything a console shows is saved with a time
+          while anyone has it open. Reconnecting brings the earlier output back. Colored bars
+          mark what happened: <em>red</em> a reboot (or reboot sent), <em>amber</em> a Boot sent,
+          <em>green</em> parameters written, <em>cyan</em> connect / disconnect. Read it
+          any time with <em>Console log</em> next to a connection (or download it as a .log).</li>
+        <li><strong>Log.</strong> <em>Log</em> on a system, or <em>Log (all)</em> at the top, lists
+          every connect, reboot, push (with what was written and read back), preset edit
+          (old &rarr; new) and install, newest first, with who did it. Filter by system or kind.
+          The same data is at <code>/api/events</code>.</li>
+        <li><strong>Deploy info.</strong> Edit a preset and fill in <em>Deploy</em>: the RPM name,
+          the boot server, where it installs, the RPM repo URL and the GitHub repo that builds it.
+          It is saved in the preset (so it goes to git like the rest).</li>
+        <li><strong>What is installed, what is booted.</strong> <em>Installed</em> is what is on the
+          boot server, so what the crate loads at its next boot; <em>booted</em> is what it loaded
+          last. Bootsmith notes booted when it sends Boot (or sees the crate boot on its own). Until
+          an agent on the server reports installs, use <em>Record as installed</em> in the Diagram.
+          When installed is newer than booted the preset shows <em>reboot to load</em>.</li>
+        <li><strong>Diagram.</strong> <em>Diagram</em> on a system (or <em>Diagram (all)</em>) draws the
+          path GitHub Actions &rarr; RPM repo &rarr; boot server &rarr; boot choice &rarr; console, so you can
+          see what you are about to change before you do it. Solid arrows are verified, dashed ones are
+          not known. It checks GitHub and the repo when opened (cached a minute) and says in words what
+          needs doing: a build that passed but is not in the repo, a newer build to install, a reboot needed.
+          Install and roll-back commands are shown to copy; bootsmith does not run them on the server.</li>
+        <li><strong>Builds.</strong> <em>Builds</em> next to a preset's RPM lists every build of it in
+          the repo, newest first: the one installed on the boot server in green, newer ones above it
+          in amber (the button says how many are newer). Click a build for the commands to copy: log in
+          (<code>ssh software@&lt;boot server&gt;</code>), install it with dnf, check it with
+          <code>rpm -q</code>, and the line to go back. With the agent on the boot server Bootsmith sees
+          the install by itself; without it, press <em>Record as installed</em> after installing.
+          Bootsmith never logs in to a boot server or installs anything itself.</li>
+        <li><strong>Roll back.</strong> Each install is kept. The Diagram lists the earlier ones with the
+          <code>dnf downgrade</code> command that returns to them.</li>
+      </ul>
+      <p>Settings (in <code>/etc/sysconfig/bootsmith</code>): <code>BOOTSMITH_GITHUB_TOKEN</code> to read
+        private repos' Actions; <code>BOOTSMITH_API_TOKEN</code> to let an agent send
+        <code>POST /api/report</code>. History is only kept in memory (and a warning shows) if the state
+        directory is not writable.</p>
     </section>
 
     <section id="trouble">
@@ -218,6 +253,7 @@ sudo journalctl -u bootsmith -n 20 --no-pager</code></pre>
       <ul>
         <li>Server: <code>mkoswgdkr-lv1.hi.gemini.edu</code>, service <code>bootsmith</code>, port 8080.</li>
         <li>Presets: <code>/var/lib/bootsmith/profiles</code> (clone of bootsmith-config).</li>
+        <li>History (log, console history, installed / booted records): <code>/var/lib/bootsmith/state/bootsmith.db</code>.</li>
         <li>Unit: <code>/usr/lib/systemd/system/bootsmith.service</code> (pins the image), settings in <code>/etc/sysconfig/bootsmith</code>.</li>
         <li>Running image: <code>{{ running_image or "unknown (unit predates this field)" }}</code>.</li>
       </ul>

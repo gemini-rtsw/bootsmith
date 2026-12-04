@@ -11,3 +11,4 @@ dist/
 dist/
 *.tar.gz
 rpms/
+/state/
