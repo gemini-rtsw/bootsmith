@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 
 from . import profiles as profiles_mod
+from . import store
 from .app import create_app
 
 
@@ -23,6 +24,15 @@ def main() -> None:
             "Can also be set via BOOTSMITH_PROFILES_DIR."
         ),
     )
+    parser.add_argument(
+        "--state-dir",
+        default=os.environ.get("BOOTSMITH_STATE_DIR"),
+        help=(
+            "Directory for the event log, console history and deploy records "
+            "(bootsmith.db). Defaults to ~/.bootsmith/state. "
+            "Can also be set via BOOTSMITH_STATE_DIR."
+        ),
+    )
     args = parser.parse_args()
 
     # Resolve profile dir: explicit flag > env var (already in flag default)
@@ -35,6 +45,9 @@ def main() -> None:
         chosen = Path("~/.bootsmith/profiles").expanduser()
     profiles_mod.set_profile_dir(chosen)
     print(f"[bootsmith] profiles directory: {chosen}", flush=True)
+    if args.state_dir:
+        store.set_state_dir(args.state_dir)
+    print(f"[bootsmith] state directory: {store.state_dir()}", flush=True)
 
     app = create_app()
     app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)

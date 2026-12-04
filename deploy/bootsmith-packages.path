@@ -1,0 +1,12 @@
+# Wakes bootsmith-packages.service when dnf finishes a transaction (install,
+# upgrade, downgrade or removal), so the update notice sees what is installed
+# without polling. dnf writes its history database once per transaction;
+# nothing else does, and `rpm -q` (what the service runs) never touches it,
+# so the service cannot trigger itself. inotify: no CPU while nothing happens.
+# Started by bootsmith.service (Wants=), so it needs no enabling.
+[Unit]
+Description=Watch for dnf transactions (for Bootsmith's update notice)
+
+[Path]
+PathChanged=/var/lib/dnf/history.sqlite
+Unit=bootsmith-packages.service

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith import profiles as profiles_mod
 from bootsmith import session as session_mod
 from bootsmith.app import create_app

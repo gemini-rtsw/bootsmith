@@ -1,0 +1,15 @@
+# Records which bootsmith and rpm-repo-mirror builds are installed, so the
+# update notice in Bootsmith is right after a dnf run without a restart.
+# Read-only: it only runs rpm -q. Started by bootsmith-packages.path after each
+# dnf transaction (and the same script runs before every Bootsmith start).
+[Unit]
+Description=Record installed Bootsmith and mirror versions for the update notice
+
+[Service]
+Type=oneshot
+# Let dnf finish writing; several changes in a row then make one run.
+ExecStartPre=/bin/sleep 5
+ExecStart=/usr/libexec/bootsmith/host-packages
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=60

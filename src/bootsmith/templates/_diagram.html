@@ -1,0 +1,80 @@
+{# Overlay body: the path from GitHub to each crate, then per boot choice
+   what is known, what to do, and the previous installs to roll back to.
+   Nothing here touches a machine: the commands are shown to copy. #}
+{% if notice %}<p class="ok" style="padding:0.4rem 0.6rem">{{ notice }}</p>{% endif %}
+{% if not history_kept %}
+  <p class="banner warn-banner">Installed / booted records are only kept in memory (state directory not writable).</p>
+{% endif %}
+<div class="diagram-wrap">{{ svg }}</div>
+<p class="meta legend">
+  <span class="lg lg-ok"></span> verified &nbsp;
+  <span class="lg lg-warn"></span> needs attention &nbsp;
+  <span class="lg lg-bad"></span> broken or missing &nbsp;
+  <span class="lg lg-unknown"></span> not known (dashed) &nbsp;
+  <span class="lg lg-info"></span> in progress. Hover an arrow to see what it claims.
+</p>
+
+{% if not cards %}
+  <p class="empty">No boot choice has deploy info yet. Edit a preset and fill in <strong>Deploy</strong> (RPM, boot server, install path, repo, GitHub repo) to draw its path.</p>
+{% endif %}
+
+{% for st in cards %}
+  {% set pkg = st.package %}
+  <section class="deploy-card">
+    <h4>{{ st.system }} &middot; {{ st.preset }} <span class="meta">{{ pkg }}{% if st.deploy.server %} on {{ st.deploy.server }}{% endif %}{% if st.deploy.install_path %} &rarr; {{ st.deploy.install_path }}{% endif %}</span></h4>
+    <table class="kv deploy-kv">
+      <tr><td>Built</td><td>
+        {% if st.github.get("latest_success") %}
+          {% set g = st.github.latest_success %}
+          <a href="{{ g.url }}" target="_blank" rel="noopener">{{ g.sha[:7] }}</a> {{ g.branch }} <span class="meta">{{ g.at }}</span>
+        {% else %}<span class="meta">{{ st.github.get("error") or "unknown" }}</span>{% endif %}
+      </td></tr>
+      <tr><td>In the repo</td><td>
+        {% if st.repo.nvrs %}{{ st.newest_nvr|short_nvr(pkg) }}
+          {% if st.repo.nvrs|length > 1 %}<span class="meta">(+{{ st.repo.nvrs|length - 1 }} older)</span>{% endif %}
+        {% else %}<span class="meta">{{ st.repo.get("error") or st.repo.get("state", "unknown") }}</span>{% endif %}
+      </td></tr>
+      <tr><td>Installed</td><td>
+        {% if st.installed %}<strong>{{ st.installed.nvr|short_nvr(pkg) }}</strong>
+          <span class="meta">{{ st.installed.ts|ago }} &middot; {{ st.installed.source or "recorded" }}{% if st.installed.git_hash %} &middot; git {{ st.installed.git_hash }}{% endif %}</span>
+        {% else %}<span class="meta">unknown</span>{% endif %}
+      </td></tr>
+      <tr><td>Booted</td><td>
+        {% if st.booted %}<strong>{{ st.booted.nvr|short_nvr(pkg) }}</strong>
+          <span class="meta">{{ st.booted.ts|ago }}{% if st.booted.git_hash %} &middot; git {{ st.booted.git_hash }}{% endif %}</span>
+        {% else %}<span class="meta">unknown (set when a Boot is sent from bootsmith)</span>{% endif %}
+      </td></tr>
+    </table>
+    <ul class="notes">
+      {% for level, text in st.notes %}<li class="note-{{ level }}">{{ text }}</li>{% endfor %}
+    </ul>
+
+    {% set target = st.newest_nvr %}
+    {% if target and (not st.installed or st.update_available) %}
+      <p class="cmd-row">Install on {{ st.deploy.server or "the boot server" }}:
+        <code>sudo dnf install -y {{ target }}</code>
+        <button type="button" class="edit-toggle" onclick="bsCopy(this)">Copy</button></p>
+    {% endif %}
+    {% if st.previous %}
+      <details class="params-view"><summary>Roll back ({{ st.previous|length }} earlier)</summary>
+        <ul class="history">
+          {% for r in st.previous %}
+            <li><code>{{ r.nvr|short_nvr(pkg) }}</code> <span class="meta">installed {{ r.ts|ts("%Y-%m-%d %H:%M") }}</span>
+              <code>sudo dnf downgrade -y {{ r.nvr }}</code>
+              <button type="button" class="edit-toggle" onclick="bsCopy(this)">Copy</button></li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+    <form hx-post="/deploy/record" hx-target="#overlay-body" hx-swap="innerHTML" class="row record-form">
+      <input type="hidden" name="system" value="{{ st.system }}">
+      <input type="hidden" name="package" value="{{ pkg }}">
+      <input type="hidden" name="server" value="{{ st.deploy.server or '' }}">
+      <input type="hidden" name="kind" value="installed">
+      <input name="nvr" required placeholder="{{ pkg }}-2.9-8.git.abc1234.el9"
+             value="{{ st.newest_nvr if not st.installed else '' }}" spellcheck="false" autocomplete="off"
+             title="The RPM now installed on the boot server, as rpm -q prints it">
+      <button type="submit" class="edit-toggle" title="Note in bootsmith that this RPM is installed (an agent on the server does this automatically once it exists). Nothing is run on the server.">Record as installed</button>
+    </form>
+  </section>
+{% endfor %}

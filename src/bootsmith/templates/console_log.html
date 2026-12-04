@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Console {{ host }}:{{ port }}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Console {{ host }}:{{ port }}</h1>
+    <p class="tagline">Saved history, kept across reconnects and restarts. Colored bars mark reboots, boots, connects and pushes.
+      &middot; <a href="/console/log?host={{ host }}&port={{ port }}&format=txt">download .log</a> &middot; <a href="/">back to systems</a></p>
+  </header>
+  <main style="max-width:1200px">
+    {% if not history_kept %}<p class="banner warn-banner">History is only kept in memory (state directory not writable).</p>{% endif %}
+    {% if not lines %}<p class="empty">Nothing recorded for this console yet. It is saved while anyone has it open in bootsmith.</p>{% endif %}
+    <div class="console-log" id="console-log">
+    {% set ns = namespace(day="") %}
+    {% for l in lines %}
+      {% set day = l.ts|ts("%A %d %B %Y") %}
+      {% if day != ns.day %}{% set ns.day = day %}<div class="cl-day">{{ day }}</div>{% endif %}
+      <div class="cl{% if l.marker %} cl-mark{% endif %}"><span class="cl-ts">{{ l.ts|ts }}</span><span class="cl-text">{{ l.html }}</span></div>
+    {% endfor %}
+    </div>
+  </main>
+  <script>window.scrollTo(0, document.body.scrollHeight);</script>
+</body>
+</html>

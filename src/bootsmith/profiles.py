@@ -72,6 +72,16 @@ class Profile:
     # "dbpf ag:iocStats:SysReset 1"). "" uses the loader's default
     # (vxWorks: ^X; RTEMS has none, so its presets must set one).
     reboot: str = ""
+    # Where this boot choice's software comes from and lands, so bootsmith
+    # can show the RPM that will boot and draw the path back to GitHub:
+    #   package       RPM name ("ecs_mk")
+    #   server        host the crate boots from / the RPM installs on
+    #   install_path  where the RPM puts its files on that server
+    #   repo          baseurl of the RPM repo that server installs from
+    #   github        "owner/repo" whose Actions build the RPM
+    #   workflow      workflow file to watch (default: any)
+    # Empty for presets that have not been given one; left out of the file.
+    deploy: dict = field(default_factory=dict)
 
     def terminal_server(self, name: str) -> TerminalServer | None:
         for ts in self.terminal_servers:
@@ -132,8 +142,42 @@ def save_profile(profile: Profile) -> None:
     ensure_dir()
     path = _profile_path(profile.name)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(asdict(profile), indent=2, sort_keys=True))
+    tmp.write_text(json.dumps(_to_json(profile), indent=2, sort_keys=True))
     tmp.replace(path)
+
+
+def _to_json(profile: Profile) -> dict:
+    """The file form of a preset: `deploy` is written only when set, so
+    presets without one stay byte-identical in the config repo's diffs."""
+    data = asdict(profile)
+    if not data.get("deploy"):
+        data.pop("deploy", None)
+    return data
+
+
+DEPLOY_KEYS = ("package", "server", "install_path", "repo", "github", "workflow", "el")
+
+
+def clean_deploy(raw: dict) -> dict:
+    """Keep only the known deploy keys with non-empty, stripped values."""
+    out = {}
+    for k in DEPLOY_KEYS:
+        v = str((raw or {}).get(k, "") or "").strip()
+        if v:
+            out[k] = v
+    gh = out.get("github", "")
+    if gh and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", gh):
+        raise ValueError(f"github must look like owner/repo, not {gh!r}")
+    repo = out.get("repo", "")
+    if repo and not re.match(r"https?://", repo):
+        raise ValueError(f"repo must be an http(s) URL, not {repo!r}")
+    el = out.get("el", "")
+    if el:
+        el = el.lower()
+        if not re.fullmatch(r"el\d+", el):
+            raise ValueError(f"EL must look like el8 or el9, not {el!r}")
+        out["el"] = el
+    return out
 
 
 def delete_profile(name: str) -> bool:
@@ -160,7 +204,7 @@ def rename_profile(old_name: str, new_name: str) -> None:
     profile = _load_path(src)
     profile.name = new_name
     tmp = dst.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(asdict(profile), indent=2, sort_keys=True))
+    tmp.write_text(json.dumps(_to_json(profile), indent=2, sort_keys=True))
     tmp.replace(dst)
     src.unlink()
 
@@ -201,6 +245,7 @@ def duplicate_profile(name: str) -> Profile:
         notes=src.notes,
         system=system_of(src),
         reboot=src.reboot,
+        deploy=dict(src.deploy),
     )
     save_profile(copy)
     return copy
@@ -232,7 +277,26 @@ def _load_path(path: Path) -> Profile:
         notes=data.get("notes", ""),
         system=(data.get("system") or "").strip().upper(),
         reboot=data.get("reboot", ""),
+        deploy=_load_deploy(data.get("deploy")),
     )
+
+
+def _load_deploy(raw) -> dict:
+    """`deploy` from a file, which may have been edited by hand: the same
+    checks as the editor, but a bad value is dropped instead of refusing
+    the whole preset (it still loads and boots; only that field is lost)."""
+    if not isinstance(raw, dict):
+        return {}
+    try:
+        return clean_deploy(raw)
+    except ValueError:
+        out = {}
+        for k in DEPLOY_KEYS:
+            try:
+                out.update(clean_deploy({k: raw.get(k)}))
+            except ValueError:
+                pass
+        return out
 
 
 # --- Reboot keys ----------------------------------------------------------

@@ -1,0 +1,75 @@
+{# Builds of one preset's RPM, newest first, against what its boot server has.
+   Shown in the overlay from the Builds button. Only commands to copy: nothing
+   here connects to the boot server or installs anything. #}
+<div class="builds">
+  {% if notice %}<p class="banner">{{ notice }}</p>{% endif %}
+  {% if not b.package %}
+    <p class="meta">{{ b.error }}</p>
+  {% else %}
+  <p>
+    <strong>{{ b.package }}</strong> on <strong>{{ b.server or "no boot server set" }}</strong>
+    {% if b.deploy.install_path %}(installs into <code>{{ b.deploy.install_path }}</code>){% endif %}
+    {% if b.el %}&middot; {{ b.el }} builds only{% endif %}
+  </p>
+  <p class="meta">
+    {% if b.agent %}The agent on {{ b.server }} last reported {{ b.agent.ts|ago }}; it reports again after every dnf run.
+    {% else %}No agent reports from {{ b.server or "the boot server" }}: after installing, press <em>Record as installed</em> on the build so Bootsmith knows.{% endif %}
+    {% if b.installed %} Installed is <code>{{ b.installed.nvr }}</code> (recorded {{ b.installed.ts|ago }}).{% else %} Bootsmith does not know which build is installed.{% endif %}
+  </p>
+
+  {% if b.state not in ("ok", "missing") %}
+    <p class="banner warn-banner">Cannot list builds: {{ b.error or "no repo set on this preset (Edit preset > Deploy)" }}.</p>
+  {% elif not b.rows %}
+    <p class="meta">The repo has no {{ b.el }} builds of {{ b.package }}.</p>
+  {% else %}
+    {% if b.installed and b.installed_in_repo == false %}
+      <p class="banner warn-banner">The installed build is not in the repo any more, so the list cannot say which builds are newer, and there is no RPM here to roll back to.</p>
+    {% endif %}
+    {% if b.newer %}<p><span class="build-tag tag-newer">{{ b.newer }} newer</span> than the one installed. Click a build for the commands.</p>{% endif %}
+    <ol class="build-list">
+    {% for r in b.rows %}
+      <li class="build {{ 'is-newer' if r.newer }} {{ 'is-installed' if r.installed }}">
+        <details {% if r.installed %}open{% endif %}>
+          <summary>
+            <code>{{ r.nvr|short_nvr(b.package) }}</code>
+            <span class="meta">built {{ r.built|ts("%Y-%m-%d %H:%M") }}</span>
+            {% if r.installed %}<span class="build-tag tag-installed">installed on {{ b.server }}</span>{% endif %}
+            {% if r.booted %}<span class="build-tag tag-booted">booted on {{ b.system }}</span>{% endif %}
+            {% if r.newer %}<span class="build-tag tag-newer">newer</span>{% endif %}
+            {% if r.commit_url %}<a href="{{ r.commit_url }}" target="_blank" rel="noopener" onclick="event.stopPropagation()">{{ r.hash }}</a>{% endif %}
+          </summary>
+          {% if r.installed %}
+            <p class="meta">This is what {{ b.server }} has now{% if not r.booted and b.booted %}; {{ b.system }} still runs {{ b.booted.nvr|short_nvr(b.package) }} until it reboots{% endif %}.</p>
+          {% elif r.commands %}
+            {% set c = r.commands %}
+            <p>Install <code>{{ r.nvr }}</code> on {{ b.server }}{% if r.verb == "downgrade" %} (dnf calls this a downgrade{% if r.newer %}: older releases are ordered by git hash{% endif %}){% endif %}:</p>
+            <div class="cmd"><span class="meta">1. Log in</span><button type="button" class="copy" onclick="bsCopy(this)">Copy</button><pre><code>{{ c.ssh }}</code></pre></div>
+            <div class="cmd"><span class="meta">2. On {{ b.server }}: install and check</span><button type="button" class="copy" onclick="bsCopy(this)">Copy</button><pre><code>{{ c.steps }}</code></pre></div>
+            {% if c.oneliner %}
+            <div class="cmd"><span class="meta">Or both in one paste, from your workstation</span><button type="button" class="copy" onclick="bsCopy(this)">Copy</button><pre><code>{{ c.oneliner }}</code></pre></div>
+            {% endif %}
+            {% if c.rollback %}
+            <div class="cmd"><span class="meta">Back to {{ c.rollback_nvr|short_nvr(b.package) }} (what is installed now), if needed</span><button type="button" class="copy" onclick="bsCopy(this)">Copy</button><pre><code>{{ c.rollback }}</code></pre></div>
+            {% endif %}
+            <p class="meta">The crate loads the new build at its next reboot.</p>
+            {% if not b.agent %}
+            <form hx-post="/deploy/record" hx-target="#overlay-body" hx-swap="innerHTML" class="inline">
+              <input type="hidden" name="system" value="{{ b.system }}">
+              <input type="hidden" name="package" value="{{ b.package }}">
+              <input type="hidden" name="server" value="{{ b.server }}">
+              <input type="hidden" name="nvr" value="{{ r.nvr }}">
+              <input type="hidden" name="kind" value="installed">
+              <input type="hidden" name="back" value="builds">
+              <input type="hidden" name="preset" value="{{ b.preset }}">
+              <button type="submit" title="Only after you installed it: Bootsmith cannot check without an agent">Record as installed</button>
+            </form>
+            {% endif %}
+          {% endif %}
+        </details>
+      </li>
+    {% endfor %}
+    </ol>
+    {% if b.hidden_older %}<p class="meta">{{ b.hidden_older }} older builds not shown.</p>{% endif %}
+  {% endif %}
+  {% endif %}
+</div>

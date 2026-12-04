@@ -30,7 +30,7 @@ else
     exit 1
 fi
 
-mkdir -p profiles
+mkdir -p profiles state
 
 case "${1:-up}" in
 build)

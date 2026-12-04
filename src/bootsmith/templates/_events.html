@@ -1,0 +1,83 @@
+{# The event log: newest first, grouped by day. Used in the overlay (htmx)
+   and by log.html. `system` "" means every system. #}
+<div class="log-filters row">
+  <form hx-get="/log" hx-target="#log-body" hx-swap="innerHTML" hx-trigger="change" class="inline" hx-push-url="false">
+    <label>System
+      <select name="system">
+        <option value="">All systems</option>
+        {% for n in system_names %}<option value="{{ n }}" {% if n == system %}selected{% endif %}>{{ n }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Show
+      <select name="group">
+        <option value="">Everything</option>
+        {% for g in groups %}<option value="{{ g }}" {% if g == group %}selected{% endif %}>{{ g }}</option>{% endfor %}
+      </select>
+    </label>
+  </form>
+  <span class="meta">{{ system or "All systems" }}{% if group %} &middot; {{ group }}{% endif %}</span>
+  <a class="edit-toggle" href="/api/events?system={{ system }}&group={{ group }}&limit=1000" target="_blank" rel="noopener" title="The same log as JSON">JSON</a>
+</div>
+{% if not history_kept %}
+  <p class="banner warn-banner">History is only kept in memory: the state directory is not writable, so this log is lost on restart. Mount a volume at BOOTSMITH_STATE_DIR.</p>
+{% endif %}
+<div id="log-body">
+{% if not events %}
+  <p class="empty">Nothing logged yet{% if system or group %} for this filter{% endif %}. Connecting, reboots, parameter pushes, preset edits and installs show up here.</p>
+{% endif %}
+{% set ns = namespace(day="") %}
+<table class="log-table">
+{% for e in events %}
+  {% set day = e.ts|ts("%A %d %B %Y") %}
+  {% if day != ns.day %}
+    {% set ns.day = day %}
+    <tr class="log-day"><th colspan="5">{{ day }}</th></tr>
+  {% endif %}
+  {% set grp = EVENT_GROUP_OF.get(e.kind, "other") %}
+  <tr class="log-row log-{{ grp }} log-k-{{ e.kind }}">
+    <td class="log-time" title="{{ e.ts|ts('%Y-%m-%d %H:%M:%S %Z') }}">{{ e.ts|ts }}</td>
+    <td class="log-sys">{{ e.system or "-" }}</td>
+    <td><span class="log-kind">{{ e.kind|replace("_", " ") }}</span></td>
+    <td class="log-what">
+      {{ e.summary }}
+      {% if e.preset %}<span class="meta">{{ e.preset }}</span>{% endif %}
+      {% if e.detail %}
+        <details class="log-detail"><summary>details</summary>
+          {% if e.kind in ("push", "push_failed") %}
+            <table class="kv">
+              {% for k, v in e.detail.get("wrote", {}).items() %}
+                <tr><td>{{ k }}</td><td>{{ v }}</td><td class="meta">read back: {{ e.detail.get("readback", {}).get(k, "-") }}</td></tr>
+              {% endfor %}
+            </table>
+            {% if e.detail.get("mismatch") %}<p class="meta">Not as written: {% for m in e.detail["mismatch"] %}{{ m.key }} (wanted {{ m.want }}, got {{ m.got }}){% if not loop.last %}; {% endif %}{% endfor %}</p>{% endif %}
+            {% if e.detail.get("error") %}<p class="error">{{ e.detail["error"] }}</p>{% endif %}
+          {% elif e.kind == "preset_saved" %}
+            <table class="kv">
+              {% for k, v in e.detail.get("changed", {}).items() %}
+                <tr><td>{{ k }}</td><td class="old">{{ v[0] or "(unset)" }}</td><td>&rarr;</td><td class="new">{{ v[1] or "(unset)" }}</td></tr>
+              {% endfor %}
+            </table>
+          {% elif e.kind in ("installed", "booted") %}
+            <table class="kv">
+              <tr><td>RPM</td><td>{{ e.detail.nvr }}</td></tr>
+              {% if e.detail.git_hash %}<tr><td>git</td><td>{{ e.detail.git_hash }}</td></tr>{% endif %}
+              {% if e.detail.previous %}<tr><td>was</td><td>{{ e.detail.previous }}</td></tr>
+              <tr><td>roll back</td><td><code>sudo dnf downgrade -y {{ e.detail.previous }}</code></td></tr>{% endif %}
+              {% if e.detail.note %}<tr><td>note</td><td>{{ e.detail.note }}</td></tr>{% endif %}
+            </table>
+          {% else %}
+            <table class="kv">{% for k, v in e.detail.items() %}<tr><td>{{ k }}</td><td>{{ v }}</td></tr>{% endfor %}</table>
+          {% endif %}
+        </details>
+      {% endif %}
+    </td>
+    <td class="meta log-who">{{ e.actor }}</td>
+  </tr>
+{% endfor %}
+</table>
+{% if next_before %}
+  <p><button type="button" class="edit-toggle"
+             hx-get="/log?system={{ system }}&group={{ group }}&before={{ next_before }}"
+             hx-target="#log-body" hx-swap="innerHTML">Older &darr;</button></p>
+{% endif %}
+</div>

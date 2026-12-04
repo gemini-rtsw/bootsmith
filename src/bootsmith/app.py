@@ -14,9 +14,13 @@ from flask import (
 from flask_sock import Sock
 from markupsafe import escape
 
+from . import consolelog
+from . import diagram as diagram_mod
+from . import pipeline
 from . import ppcbug as ppcbug_mod
 from . import profiles as profiles_mod
 from . import schemas as schemas_mod
+from . import store
 from . import vxworks as vxworks_mod
 from .session import ConnectCancelled, PortBusyError, PortInUseError, SessionManager
 
@@ -40,6 +44,7 @@ def _driver_for(loader: str):
 
 
 VALID_LOADERS = set(schemas_mod.LOADER_LABELS.keys())
+_NVR_RE = re.compile(r"[A-Za-z0-9._+~^:-]{5,200}")
 
 
 def _render_profile_list(
@@ -70,6 +75,9 @@ def _list_context() -> dict:
         system_of=profiles_mod.system_of,
         systems=profiles_mod.group_by_system(profiles),
         port_viewers=current_app.config["sessions"].port_viewers(),
+        sys_status=_system_status(profiles_mod.group_by_system(profiles)),
+        deployed=store.deployed_now(),
+        history_kept=store.persistent(),
         schemas=schemas_mod.SCHEMAS,
         loader_labels=schemas_mod.LOADER_LABELS,
         ppcbug_niot_fields=ppcbug_mod.NIOT_USER_FIELDS,
@@ -77,16 +85,68 @@ def _list_context() -> dict:
     )
 
 
+def _system_status(groups) -> dict[str, dict]:
+    """Per system, from the saved history: when its consoles last showed
+    output and when a reboot / boot was last seen. No network, no board."""
+    out = {}
+    for sg in groups:
+        last_out = [t for t in (store.console_last(c.host, c.port) for c in sg.connections) if t]
+        rb = store.events(sg.name, kinds=["reboot"], limit=1)
+        bt = store.events(sg.name, kinds=["boot"], limit=1)
+        out[sg.name] = {
+            "last_output": max(last_out) if last_out else None,
+            "last_reboot": rb[0]["ts"] if rb else None,
+            "last_boot": bt[0]["ts"] if bt else None,
+        }
+    return out
+
+
+def _ago(ts) -> str:
+    """'5m ago' for the lists; 'never' for no timestamp."""
+    if not ts:
+        return "never"
+    d = max(0, time.time() - ts)
+    for unit, secs in (("d", 86400), ("h", 3600), ("m", 60)):
+        if d >= secs:
+            return f"{int(d // secs)}{unit} ago"
+    return "just now"
+
+
+def _short_nvr(nvr: str, package: str = "") -> str:
+    """ecs_mk-2.9-8.git.abc1234.el9 -> 2.9-8.git.abc1234.el9 (the package is already named)."""
+    return nvr[len(package) + 1:] if package and nvr.startswith(package + "-") else nvr
+
+
+EVENT_GROUPS = {
+    "reboots": ["reboot", "reboot_sent", "boot", "boot_prompt", "boot_missed"],
+    "console": ["connect", "reconnect", "disconnect", "disconnect_all"],
+    "params": ["push", "push_failed"],
+    "deploy": ["installed", "booted", "boot_unknown", "server_problem"],
+    "config": ["preset_created", "preset_saved", "preset_deleted", "preset_duplicated",
+               "connection_saved", "connection_deleted", "system_created"],
+}
+
+
 def create_app() -> Flask:
     app = Flask(__name__)
     app.jinja_env.globals["param_help"] = schemas_mod.help_for
     app.jinja_env.globals["reboot_spec"] = profiles_mod.reboot_spec
+    app.jinja_env.globals["installed_key"] = store.installed_key
+    app.jinja_env.filters["ts"] = lambda t, f="%H:%M:%S": (
+        time.strftime(f, time.localtime(t)) if t else "never")
+    app.jinja_env.filters["ago"] = _ago
+    app.jinja_env.filters["short_nvr"] = _short_nvr
+    app.jinja_env.globals["EVENT_GROUP_OF"] = {
+        k: g for g, ks in EVENT_GROUPS.items() for k in ks}
     # The unit passes the pinned image (e.g. ghcr.io/...:0.1.0-git<hash>) so
     # the page can show which build is running.
     app.jinja_env.globals["running_image"] = os.environ.get("BOOTSMITH_IMAGE", "")
     # One session per browser tab, keyed by _sid(). Push/CNFG
     # job state and the push lock live on each Session (see session.py).
     app.config["sessions"] = SessionManager()
+    # No request (agent reports included) needs more than this; a larger body
+    # is refused with 413 before it is read.
+    app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
     sock = Sock(app)
 
     def _sid() -> str:
@@ -113,6 +173,44 @@ def create_app() -> Flask:
     def _current_session():
         return app.config["sessions"].current(_sid())
 
+    def _actor() -> str:
+        """Who did it: the proxy's user if there is one, else the client address.
+        Bootsmith has no login of its own."""
+        return request.headers.get("X-Forwarded-User") or request.remote_addr or ""
+
+    def _log(kind: str, summary: str, *, profile=None, system: str = "", detail=None,
+             host: str = "", port: int = 0) -> None:
+        if profile is not None and not system:
+            system = profiles_mod.system_of(profile)
+        store.event(kind, summary, system=system, preset=profile.name if profile else "",
+                    host=host, port=port, actor=_actor(), detail=detail)
+
+    def _mark(sess, kind: str, text: str, detail=None, event_kind: str = "") -> None:
+        """A banner in the console stream plus a line in the event log."""
+        if sess.recorder is not None:
+            sess.recorder.mark(kind, text, event=False)
+        _log(event_kind or kind, text, profile=sess.profile, detail=detail,
+             host=sess.terminal_server.host, port=sess.terminal_server.port)
+
+    def _push_logged(sess, actor: str, what: str, wrote: dict, readback: dict | None,
+                     diff: list | None, error: str = "") -> None:
+        """Record a finished (or failed) write to the board. Runs in the push
+        thread, so the caller passes `actor` (no request there)."""
+        ok = not error
+        text = (f"{what}: wrote {', '.join(sorted(wrote)) or 'nothing'}"
+                + (f" ({len(diff)} not as written)" if diff else "") if ok
+                else f"{what} failed: {error}")
+        if sess.recorder is not None:
+            sess.recorder.mark("push" if ok else "note", text if ok else "PUSH FAILED - " + error,
+                               event=False)
+        store.event(
+            "push" if ok else "push_failed", text,
+            system=profiles_mod.system_of(sess.profile), preset=sess.profile.name,
+            host=sess.terminal_server.host, port=sess.terminal_server.port, actor=actor,
+            detail={"wrote": wrote, "readback": readback or {}, "mismatch": diff or [],
+                    "error": error},
+        )
+
     @app.before_request
     def _ensure_sid():
         _sid()
@@ -135,6 +233,378 @@ def create_app() -> Flask:
                 pass
 
     threading.Thread(target=_reaper, name="session-reaper", daemon=True).start()
+
+    # ---------------------------------------------------------------
+    # History: event log, console log, deploy state, diagram
+    # ---------------------------------------------------------------
+
+    def _systems_named(name: str = ""):
+        groups = profiles_mod.group_by_system(profiles_mod.list_profiles())
+        return [g for g in groups if not name or g.name == name]
+
+    def _open_ports() -> set[tuple[str, int]]:
+        return set(current_app.config["sessions"].port_viewers())
+
+    @app.get("/log")
+    def event_log():
+        """Everything that happened, newest first: all systems, or one with
+        ?system=. ?group= narrows to reboots / console / params / deploy /
+        config, ?before=<id> pages back. Fragment for htmx, page otherwise."""
+        system = (request.args.get("system") or "").strip().upper()
+        group = request.args.get("group", "")
+        try:
+            before = int(request.args.get("before", "0")) or None
+        except ValueError:
+            before = None
+        limit = 100
+        keys = ([system] + sorted({store.installed_key(system, p.deploy) for p in profiles_mod.system_presets(system)
+                                   if (p.deploy or {}).get("server")})) if system else None
+        rows = store.events(keys, EVENT_GROUPS.get(group), limit + 1, before)
+        more = rows[limit].get("id") if len(rows) > limit else None
+        rows = rows[:limit]
+        ctx = dict(
+            events=rows, system=system, group=group, groups=list(EVENT_GROUPS),
+            system_names=[g.name for g in _systems_named()],
+            next_before=rows[-1]["id"] if more else None,
+            history_kept=store.persistent(), now=time.time(),
+        )
+        if request.headers.get("HX-Request"):
+            return render_template("_events.html", **ctx)
+        return render_template("log.html", **ctx)
+
+    @app.get("/console/log")
+    def console_log():
+        """A console's saved history with a time on every line; ?format=txt
+        downloads it as plain text."""
+        try:
+            host, port = request.args["host"].strip(), int(request.args["port"])
+        except (KeyError, ValueError):
+            return _error("host and port are required"), 400
+        lines = consolelog.log_lines(host, port)
+        if request.args.get("format") == "txt":
+            body = "".join(
+                time.strftime("[%Y-%m-%d %H:%M:%S] ", time.localtime(l["ts"])) + l["text"] + "\n"
+                for l in lines
+            )
+            return Response(
+                body, content_type="text/plain; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="console-{host}-{port}.log"'},
+            )
+        return render_template(
+            "console_log.html", host=host, port=port, lines=lines,
+            history_kept=store.persistent(),
+        )
+
+    def _diagram_context(name: str, notice: str = ""):
+        groups = _systems_named(name)
+        # Fetch every repo/GitHub lookup at once first; the cards below then
+        # read the cache instead of waiting for each one in turn.
+        pipeline.prefetch([p for g in groups for p in g.presets])
+        cards = []
+        for g in groups:
+            for p in g.presets:
+                if (p.deploy or {}).get("package"):
+                    cards.append(pipeline.inspect(p, g.name))
+        return dict(
+            title=name or "All systems", system=name,
+            svg=diagram_mod.render(groups, open_ports=_open_ports()),
+            cards=cards, notice=notice, history_kept=store.persistent(),
+        )
+
+    @app.get("/diagram")
+    @app.get("/diagram/<system>")
+    def diagram(system: str = ""):
+        """The path from GitHub to the crate(s), with what is known at each step."""
+        system = (system or "").strip().upper()
+        if system and not profiles_mod.system_exists(system):
+            return _error(f"no such system: {system!r}"), 404
+        return render_template("_diagram.html", **_diagram_context(system))
+
+    @app.post("/deploy/record")
+    def deploy_record():
+        """Note by hand what is installed on a boot server (or booted on a
+        crate). An agent reporting through /api/report does the same."""
+        system = (request.form.get("system") or "").strip().upper()
+        package = (request.form.get("package") or "").strip()
+        nvr = (request.form.get("nvr") or "").strip()
+        kind = request.form.get("kind", "installed")
+        if not profiles_mod.system_exists(system):
+            return _error(f"no such system: {system!r}"), 404
+        if not _NVR_RE.fullmatch(nvr):
+            return _error("give the RPM as name-version-release, e.g. ecs_mk-2.9-8.git.abc1234.el9"), 400
+        if package and not nvr.startswith(package + "-"):
+            return _error(f"{nvr} is not a build of {package}"), 400
+        server = (request.form.get("server") or "").strip()
+        if not server and kind == "installed":
+            # No server sent: use the system's one boot server for this package, if it has one.
+            found = {(p.deploy or {}).get("server", "") for p in profiles_mod.system_presets(system)
+                     if (p.deploy or {}).get("package") == package}
+            server = found.pop() if len(found) == 1 else ""
+        if server and server.lower() not in _server_packages():
+            return _error(f"no preset installs from {server!r}"), 404
+        key = store.server_key(server) if server and kind == "installed" else system
+        try:
+            rec = store.record_deployed(key, kind, nvr, package=package, source="manual",
+                                        actor=_actor())
+        except ValueError as e:
+            return _error(str(e)), 400
+        note = (f"Recorded {kind}: {nvr}" + (f" (was {rec['previous']})" if rec and rec["previous"] else "")
+                if rec else f"{nvr} is already recorded as {kind}.")
+        if request.form.get("back") == "builds":
+            from . import builds
+            _, p = _preset_of(system, request.form.get("preset", ""))
+            if p:
+                return render_template("_builds.html", b=builds.build_list(p, system), notice=note)
+        return render_template("_diagram.html", **_diagram_context(system, note))
+
+    @app.get("/api/systems")
+    def api_systems():
+        """Systems, their boot choices and deploy state, as JSON. ?fetch=1 also
+        asks GitHub and the repo."""
+        fetch = request.args.get("fetch") == "1"
+        out = []
+        for g in _systems_named():
+            presets = []
+            for p in g.presets:
+                st = pipeline.inspect(p, g.name, fetch=fetch)
+                presets.append({
+                    "name": p.name, "deploy": p.deploy,
+                    "consoles": [{"name": t.name, "host": t.host, "port": t.port}
+                                 for t in p.terminal_servers],
+                    "installed": st.installed and st.installed["nvr"],
+                    "booted": st.booted and st.booted["nvr"],
+                    "newest_in_repo": st.newest_nvr or None,
+                    "update_available": st.update_available, "needs_reboot": st.needs_reboot,
+                    "notes": [{"level": lv, "text": t} for lv, t in st.notes],
+                })
+            out.append({"system": g.name, "presets": presets})
+        return jsonify(out)
+
+    @app.get("/api/events")
+    def api_events():
+        try:
+            limit = max(1, min(int(request.args.get("limit", "100")), 1000))
+        except ValueError:
+            limit = 100
+        rows = store.events((request.args.get("system") or "").upper() or None,
+                            EVENT_GROUPS.get(request.args.get("group", "")), limit)
+        return jsonify(rows)
+
+    @app.post("/api/report")
+    def api_report():
+        """A boot server reports what is installed on it:
+        {"server": "mkotcsboot-lv1", "source": "agent:mkotcsboot-lv1",
+         "packages": [{"package": "ecs_mk", "nvr": "ecs_mk-2.9-8.git.abc1234.el9"}]}
+        `server` is the name presets give as their boot server; only packages
+        some preset installs from it are kept (the rest come back as
+        "ignored"). What a crate booted is reported per system instead:
+        {"system": "ECS", "kind": "booted", "packages": [...]}. Needs BOOTSMITH_API_TOKEN set and sent as
+        `Authorization: Bearer <token>`."""
+        token = os.environ.get("BOOTSMITH_API_TOKEN", "")
+        if not token:
+            return jsonify(error="reporting is off: set BOOTSMITH_API_TOKEN on the server"), 403
+        auth = request.headers.get("Authorization", "").strip()
+        sent = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        if not secrets.compare_digest(sent.encode(), token.encode()):
+            return jsonify(error="bad token"), 401
+        body = request.get_json(silent=True)
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            return jsonify(error="send a JSON object"), 400
+        try:
+            body = _clean_report(body)
+        except ValueError as e:
+            return jsonify(error=str(e)), 400
+        server = str(body.get("server", "")).strip()
+        system = str(body.get("system", "")).strip().upper()
+        kind = body.get("kind", "installed")
+        if kind not in ("installed", "booted"):
+            return jsonify(error="kind must be installed or booted"), 400
+        wanted = None
+        if kind == "installed":
+            # Installed is a fact about a boot server: every preset that boots
+            # from it shows it.
+            wanted = _server_packages().get(server.lower()) if server else None
+            if wanted is None:
+                return jsonify(error=f"name the boot server as the presets do, not {server!r}",
+                               known=sorted(_server_packages())), 404
+            key = store.server_key(server)
+        elif profiles_mod.system_exists(system):
+            key = system  # booted is a fact about one crate
+        else:
+            return jsonify(error=f"booted needs a known system, not {system!r}"), 404
+        recorded, unchanged, ignored = [], [], []
+        for item in body.get("packages") or []:
+            nvr = str(item.get("nvr", "")).strip()
+            if not _NVR_RE.fullmatch(nvr):
+                return jsonify(error=f"bad nvr {nvr!r}"), 400
+            package = str(item.get("package", "")).strip() or store.parse_nvr(nvr)["name"]
+            if wanted is not None and package not in wanted:
+                ignored.append(nvr)
+                continue
+            rec = store.record_deployed(
+                key, kind, nvr, package=package,
+                source=str(body.get("source", "agent"))[:80], note=str(item.get("note", ""))[:200],
+            )
+            (recorded if rec else unchanged).append(nvr)
+        if server and kind == "installed":
+            _keep_server_report(server, body)
+        return jsonify(recorded=recorded, unchanged=unchanged, ignored=ignored,
+                       **({"wanted": sorted(wanted)} if wanted is not None else {}))
+
+    def _clean_report(body: dict) -> dict:
+        """The report with every field the shape and type the rest of
+        Bootsmith expects, or ValueError. A malformed report is refused
+        here, so a bad one can never be stored and break the diagram."""
+        def text(v, n=200):
+            if v is None:
+                return ""
+            if isinstance(v, (dict, list)):
+                raise ValueError(f"expected text, got {type(v).__name__}")
+            return str(v)[:n]
+
+        def num(v, name):
+            if v is None or v == "":
+                return None
+            if isinstance(v, bool):
+                raise ValueError(f"{name} must be a number")
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                raise ValueError(f"{name} must be a number, not {v!r}") from None
+
+        def objs(v, name):
+            if v is None:
+                return []
+            if not isinstance(v, list) or not all(isinstance(x, dict) for x in v):
+                raise ValueError(f"{name} must be a list of objects")
+            return v[:500]
+
+        out = {k: text(body.get(k), 120) for k in ("server", "system", "source") if k in body}
+        if "kind" in body:
+            out["kind"] = text(body["kind"], 20)
+        pkgs = []
+        for p in objs(body.get("packages"), "packages"):
+            q = {"package": text(p.get("package"), 120), "nvr": text(p.get("nvr"), 200),
+                 "note": text(p.get("note"), 200)}
+            if p.get("installed_at") is not None:
+                q["installed_at"] = int(num(p.get("installed_at"), "installed_at") or 0)
+            if p.get("changed_files") is not None:
+                q["changed_files"] = int(num(p.get("changed_files"), "changed_files") or 0)
+            ch = p.get("changed")
+            if ch is not None:
+                if not isinstance(ch, list):
+                    raise ValueError("changed must be a list")
+                q["changed"] = [text(x, 300) for x in ch[:20]]
+            pkgs.append(q)
+        if "packages" in body:
+            out["packages"] = pkgs
+        if "missing" in body:
+            m = body.get("missing") or []
+            if not isinstance(m, list):
+                raise ValueError("missing must be a list")
+            out["missing"] = [text(x, 120) for x in m[:200]]
+        if "host" in body:
+            h = body.get("host") or {}
+            if not isinstance(h, dict):
+                raise ValueError("host must be an object")
+            out["host"] = {k: text(h.get(k), 200) for k in ("hostname", "os", "el", "kernel", "agent") if k in h}
+            if h.get("uptime_s") is not None:
+                out["host"]["uptime_s"] = int(num(h.get("uptime_s"), "uptime_s") or 0)
+        if "disk" in body:
+            out["disk"] = []
+            for d in objs(body.get("disk"), "disk"):
+                e = {"path": text(d.get("path"), 300)}
+                if d.get("missing"):
+                    e["missing"] = True
+                for k in ("free_gb", "used_pct"):
+                    if d.get(k) is not None:
+                        e[k] = num(d.get(k), k)
+                out["disk"].append(e)
+        if "services" in body:
+            out["services"] = [{"name": text(s_.get("name"), 120), "kind": text(s_.get("kind"), 20) or "unit",
+                                "state": text(s_.get("state"), 40) or "unknown"}
+                               for s_ in objs(body.get("services"), "services")]
+        return out
+
+    def _keep_server_report(server: str, body: dict) -> None:
+        """Store the agent's health report and log what newly went wrong."""
+        report = {k: body[k] for k in ("host", "disk", "services", "missing", "packages") if k in body}
+        if not any(k in report for k in ("host", "disk", "services")):
+            return  # a bare package report (older agent, or by hand)
+        before = store.server_status(server)
+        store.server_report(server, report, source=str(body.get("source", "agent"))[:80])
+        def problems(rep):
+            out = {f"{s.get('name')} is {s.get('state')}" for s in rep.get("services") or []
+                   if s.get("state") not in ("active", "running")}
+            out |= {f"{p['package']}: {p['changed_files']} file(s) changed since install"
+                    for p in rep.get("packages") or [] if p.get("changed_files")}
+            out |= {f"{p} not installed" for p in rep.get("missing") or []}
+            return out
+        new = problems(report) - problems((before or {}).get("report") or {})
+        for text in sorted(new):
+            store.event("server_problem", f"{server}: {text}", system=store.server_key(server),
+                        actor=str(body.get("source", "agent"))[:80])
+
+    def _server_packages() -> dict[str, set[str]]:
+        """{boot server (lower case): packages presets install from it}."""
+        out: dict[str, set[str]] = {}
+        for p in profiles_mod.list_profiles():
+            d = p.deploy or {}
+            if d.get("server") and d.get("package"):
+                out.setdefault(d["server"].strip().lower(), set()).add(d["package"])
+        return out
+
+    def _preset_of(system: str, preset: str):
+        system = (system or "").strip().upper()
+        for p in profiles_mod.system_presets(system) if profiles_mod.system_exists(system) else []:
+            if p.name == preset:
+                return system, p
+        return system, None
+
+    @app.get("/builds/<system>/<path:preset>")
+    def builds_panel(system: str, preset: str):
+        """Every build of the preset's RPM, newest first, placed against the
+        boot server, with commands to install one. Never installs anything."""
+        from . import builds
+        system, p = _preset_of(system, preset)
+        if not p:
+            return _error(f"no preset {preset!r} on {system!r}"), 404
+        return render_template("_builds.html", b=builds.build_list(p, system))
+
+    @app.get("/builds/<system>/<path:preset>/button")
+    def builds_button(system: str, preset: str):
+        """The Builds button, saying how many newer builds there are."""
+        from . import builds
+        system, p = _preset_of(system, preset)
+        if not p:
+            return "", 404
+        try:
+            n = builds.build_list(p, system)["newer"]
+        except Exception:  # noqa: BLE001 - the button must always render
+            n = 0
+        return render_template("_builds_button.html", n=n, system=system, preset=p.name,
+                               package=(p.deploy or {}).get("package", ""))
+
+    @app.get("/updates")
+    def updates_page():
+        """What is newer in the RPM repo, and how to install it and go back.
+        Only looks: Bootsmith never installs or upgrades anything itself."""
+        from . import updates
+        return render_template("updates.html", u=updates.check())
+
+    @app.get("/updates/badge")
+    def updates_badge():
+        """The header link: "Update available" when the repo has something
+        newer, plain "Versions" otherwise (and when the check fails)."""
+        from . import updates
+        try:
+            u = updates.check()
+            n = len(u["updates"]) + (1 if u["restart_pending"] else 0)
+        except Exception:  # noqa: BLE001 - the header must always render
+            n = 0
+        return render_template("_updates_badge.html", n=n)
 
     @app.get("/help")
     def help_page():
@@ -194,10 +664,12 @@ def create_app() -> Flask:
             loader_hint=loader_hint,
             boot_params=_collect_boot_params(form, loader_hint),
         )
-        err = _set_reboot(profile, form)
+        err = _set_reboot(profile, form) or _set_deploy(profile, form)
         if err:
             return err
         profiles_mod.save_profile(profile)
+        _log("preset_created", f"created preset {name}", profile=profile,
+             detail={"loader": loader_hint, "boot_params": profile.boot_params})
         return _render_profile_list(open_system=system)
 
     @app.post("/systems")
@@ -260,11 +732,12 @@ def create_app() -> Flask:
         if err:
             return err
         try:
-            profiles_mod.set_connection(
-                system, None, _connection_form(), request.form.getlist("used_by")
-            )
+            ts = _connection_form()
+            profiles_mod.set_connection(system, None, ts, request.form.getlist("used_by"))
         except ValueError as e:
             return _error(str(e)), 400
+        _log("connection_saved", f"added connection {ts.name} ({ts.host}:{ts.port})",
+             system=system, host=ts.host, port=ts.port)
         return _render_profile_list(open_system=system)
 
     @app.post("/systems/<system>/connections/update")
@@ -274,11 +747,13 @@ def create_app() -> Flask:
             return err
         try:
             old = _old_key()
-            profiles_mod.set_connection(
-                system, old, _connection_form(), request.form.getlist("used_by")
-            )
+            ts = _connection_form()
+            profiles_mod.set_connection(system, old, ts, request.form.getlist("used_by"))
         except ValueError as e:
             return _error(str(e)), 400
+        _log("connection_saved",
+             f"changed connection {old[0]}:{old[1]} -> {ts.name} ({ts.host}:{ts.port})",
+             system=system, host=ts.host, port=ts.port)
         return _render_profile_list(open_system=system)
 
     @app.post("/systems/<system>/connections/delete")
@@ -287,9 +762,12 @@ def create_app() -> Flask:
         if err:
             return err
         try:
-            profiles_mod.delete_connection(system, _old_key())
+            key = _old_key()
+            profiles_mod.delete_connection(system, key)
         except ValueError as e:
             return _error(str(e)), 400
+        _log("connection_deleted", f"removed connection {key[0]}:{key[1]}",
+             system=system, host=key[0], port=key[1])
         return _render_profile_list(open_system=system)
 
     @app.post("/profiles/<name>/duplicate")
@@ -298,13 +776,18 @@ def create_app() -> Flask:
             copy = profiles_mod.duplicate_profile(name)
         except FileNotFoundError:
             return _error(f"no such profile: {name!r}"), 404
+        _log("preset_duplicated", f"copied {name} to {copy.name}", profile=copy)
         # Re-render with the new copy's edit form already open so the user
         # can immediately rename it and tweak the fields that differ.
         return _render_profile_list(saved_profile=copy.name, saved_section="")
 
     @app.post("/profiles/<name>/delete")
     def delete_profile_route(name: str):
+        gone = profiles_mod.get_profile(name)
         profiles_mod.delete_profile(name)
+        if gone is not None:
+            _log("preset_deleted", f"deleted preset {name}", profile=gone,
+                 detail={"boot_params": gone.boot_params, "deploy": gone.deploy})
         return _render_profile_list()
 
     @app.post("/profiles/<name>/update")
@@ -317,6 +800,7 @@ def create_app() -> Flask:
             return _error(
                 f"loader is required; pick one of {sorted(VALID_LOADERS)}"
             ), 400
+        before = _snapshot(existing)
         # ts_name is only present when the Connection form (which owns the
         # terminal-server rows) was submitted; the NIOT/ENV/boot-params
         # forms post to this same endpoint without it, and must leave the
@@ -340,7 +824,7 @@ def create_app() -> Flask:
             existing.terminal_servers = terminal_servers
         loader_changed = loader_hint != existing.loader_hint
         existing.loader_hint = loader_hint
-        err = _set_reboot(existing, request.form)
+        err = _set_reboot(existing, request.form) or _set_deploy(existing, request.form)
         if err:
             return err
         # Overwrite boot_params if the form submitted any param_* field,
@@ -363,6 +847,10 @@ def create_app() -> Flask:
                 return _error(f"rename failed: {e}"), 400
         else:
             profiles_mod.save_profile(existing)
+        changed = _changes(before, _snapshot(existing))
+        if changed:
+            _log("preset_saved", f"saved {existing.name}: " + ", ".join(sorted(changed)),
+                 profile=existing, detail={"changed": changed})
         # If the edit was triggered from inside an active session, return
         # the params panel so we don't blow away the session view.
         if request.headers.get("X-Return") == "params":
@@ -430,12 +918,16 @@ def create_app() -> Flask:
             if profiles_mod.system_of(p) == system
             and any((t.host, t.port) == key for t in p.terminal_servers)
         ]
+        pkg = (sess.profile.deploy or {}).get("package", "")
         return render_template(
             "_session.html",
             profile=sess.profile,
             terminal_server=sess.terminal_server,
             system=system,
             presets=presets,
+            installed=store.current_deployed(store.installed_key(system, sess.profile.deploy), pkg,
+                                             "installed") if pkg else None,
+            booted=store.current_deployed(system, pkg, "booted") if pkg else None,
         )
 
     @app.post("/session/preset")
@@ -492,6 +984,8 @@ def create_app() -> Flask:
             n = app.config["sessions"].disconnect_port(key, by=request.remote_addr or "")
         except PortBusyError as e:
             return _error(str(e)), 409
+        _log("disconnect_all", f"all tabs dropped from {key[0]}:{key[1]} ({n})",
+             host=key[0], port=key[1])
         print(
             f"[connections/disconnect-all] {key[0]}:{key[1]}: {n} tab(s) dropped "
             f"by {request.remote_addr}",
@@ -601,7 +1095,10 @@ def create_app() -> Flask:
         print(f"[ws {ws_id}] subscribed to {transport.host}:{transport.port}", file=_sys.stderr, flush=True)
 
         try:
-            snap = transport.snapshot()
+            # Earlier sessions' saved history first (display only), then
+            # what this connection has received so far.
+            saved = getattr(transport, "saved_history", lambda: b"")()
+            snap = saved + transport.snapshot()
             CHUNK = 4096
             for i in range(0, len(snap), CHUNK):
                 ws.send(bytes(snap[i : i + CHUNK]))
@@ -855,6 +1352,7 @@ def create_app() -> Flask:
         transport = sess.transport
         profile = sess.profile
         values_to_push = new_section_values
+        actor = _actor()
 
         job = sess.push_job
         job_lock: threading.Lock = sess.push_job_lock
@@ -873,6 +1371,8 @@ def create_app() -> Flask:
                 diff = _diff_section(
                     fields, values_to_push, verify.params, loader="ppcbug"
                 )
+                _push_logged(sess, actor, f"{section.upper()} push", values_to_push,
+                             verify.params, diff)
                 with app.app_context():
                     html = render_template(
                         "_params_verify.html",
@@ -887,6 +1387,8 @@ def create_app() -> Flask:
                     job["verify_html"] = html
                     job["finished_at"] = time.time()
             except Exception as e:
+                _push_logged(sess, actor, f"{section.upper()} push", values_to_push, None, None,
+                             error=str(e))
                 with job_lock:
                     job["state"] = "error"
                     job["error"] = str(e)
@@ -985,6 +1487,7 @@ def create_app() -> Flask:
         fields = schemas_mod.fields_for(loader)
         transport = sess.transport
         profile = sess.profile
+        actor = _actor()
 
         job = sess.push_job
         job_lock: threading.Lock = sess.push_job_lock
@@ -1006,6 +1509,7 @@ def create_app() -> Flask:
                 # read back blank and be flagged as a failed write.
                 written = {k: values[k] for k in result.fields_written if k in values}
                 diff = _diff_section(fields, written, verify.params, loader=loader)
+                _push_logged(sess, actor, "push", written, verify.params, diff)
                 with app.app_context():
                     html = render_template(
                         "_params_verify.html",
@@ -1020,6 +1524,7 @@ def create_app() -> Flask:
                     job["verify_html"] = html
                     job["finished_at"] = time.time()
             except Exception as e:
+                _push_logged(sess, actor, "push", values, None, None, error=str(e))
                 with job_lock:
                     job["state"] = "error"
                     job["error"] = str(e)
@@ -1187,6 +1692,7 @@ def create_app() -> Flask:
         lock: threading.Lock = sess.push_lock
         transport = sess.transport
         profile = sess.profile
+        actor = _actor()
 
         job = sess.cnfg_job
         job_lock: threading.Lock = sess.cnfg_job_lock
@@ -1201,6 +1707,7 @@ def create_app() -> Flask:
         def _runner():
             try:
                 result = ppcbug_mod.write_cnfg(transport, values)
+                _push_logged(sess, actor, "CNFG (board VPD)", values, None, None)
                 with app.app_context():
                     html = render_template(
                         "_params_cnfg_done.html",
@@ -1212,6 +1719,7 @@ def create_app() -> Flask:
                     job["done_html"] = html
                     job["finished_at"] = time.time()
             except Exception as e:
+                _push_logged(sess, actor, "CNFG (board VPD)", values, None, None, error=str(e))
                 with job_lock:
                     job["state"] = "error"
                     job["error"] = str(e)
@@ -1266,6 +1774,9 @@ def create_app() -> Flask:
             # The board is leaving its boot prompt. Without this the watcher
             # kept saying at_prompt and the next push went into the OS shell.
             sess.watcher.mark_running()
+            _mark(sess, "boot", "boot sent from the boot prompt")
+            if sess.recorder is not None:
+                sess.recorder.snapshot_booted("boot sent from bootsmith", preset=sess.profile.name)
         # Stay connected so the user can watch the boot scroll past in the
         # live serial pane. Render a small status panel that replaces the
         # params section but keeps the session open.
@@ -1313,6 +1824,7 @@ def create_app() -> Flask:
         finally:
             lock.release()
         sess.watcher.rearm()
+        _mark(sess, "reboot_sent", f"reboot sent ({spec})")
         print(
             f"[session/reboot] {sess.profile.name} via "
             f"{sess.terminal_server.host}:{sess.terminal_server.port}: sent {spec!r}",
@@ -1362,6 +1874,22 @@ def create_app() -> Flask:
     return app
 
 
+def _snapshot(profile) -> dict:
+    """What a preset edit can change, flattened to "area.key" -> value."""
+    flat = {f"boot_params.{k}": v for k, v in profile.boot_params.items()}
+    flat.update({f"deploy.{k}": v for k, v in (profile.deploy or {}).items()})
+    flat["loader"] = profile.loader_hint
+    flat["reboot"] = profile.reboot
+    flat["consoles"] = ", ".join(f"{t.host}:{t.port}" for t in profile.terminal_servers)
+    return flat
+
+
+def _changes(before: dict, after: dict) -> dict:
+    """{key: [old, new]} for what differs; "" stands for unset."""
+    return {k: [before.get(k, ""), after.get(k, "")]
+            for k in sorted(set(before) | set(after)) if before.get(k, "") != after.get(k, "")}
+
+
 def _set_reboot(profile, form):
     """Take the preset dialog's Reboot field, if it was sent. Returns an
     error response for a value that can't be typed, else None."""
@@ -1374,6 +1902,20 @@ def _set_reboot(profile, form):
         except ValueError as e:
             return _error(f"Reboot: {e}"), 400
     profile.reboot = spec
+    return None
+
+
+def _set_deploy(profile, form):
+    """Take the preset dialog's Deploy fields, if the section was sent
+    (`deploy_sent`). Returns an error response for a bad value, else None."""
+    if "deploy_sent" not in form:
+        return None
+    try:
+        profile.deploy = profiles_mod.clean_deploy(
+            {k: form.get(f"deploy_{k}", "") for k in profiles_mod.DEPLOY_KEYS}
+        )
+    except ValueError as e:
+        return _error(f"Deploy: {e}"), 400
     return None
 
 
@@ -1481,7 +2023,7 @@ def _sse(sess):
         file=sys.stderr,
         flush=True,
     )
-    snapshot = transport.snapshot()
+    snapshot = getattr(transport, "saved_history", lambda: b"")() + transport.snapshot()
     yield f"event: snapshot\ndata: {_b64(snapshot)}\n\n"
     q = transport.subscribe()
     last_keepalive = time.time()

@@ -19,6 +19,7 @@ import time
 import unittest
 from collections import deque
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith.ppcbug import CNFG_FIELDS, write_cnfg
 
 

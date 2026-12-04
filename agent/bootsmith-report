@@ -1,0 +1,8 @@
+#!/bin/sh
+# Run the agent with the system Python: platform-python on EL8 (where
+# /usr/bin/python3 may be absent), python3 on EL9 (where platform-python is gone).
+for py in /usr/libexec/platform-python /usr/bin/python3; do
+    [ -x "$py" ] && exec "$py" -I /usr/libexec/bootsmith-agent/report.py "$@"
+done
+echo "bootsmith-report: no system Python found" >&2
+exit 127

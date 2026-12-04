@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import _isolate  # noqa: F401  (history goes to a temp dir)
 from bootsmith import profiles as profiles_mod
 from bootsmith.app import create_app
 from bootsmith.profiles import Profile, TerminalServer

@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Bootsmith log</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js"></script>
+</head>
+<body>
+  <header>
+    <h1>Bootsmith log</h1>
+    <p class="tagline">Everything that happened, with times, who, and what to go back to &middot; <a href="/">back to systems</a></p>
+  </header>
+  <main style="max-width:1100px">
+    {% include "_events.html" %}
+  </main>
+</body>
+</html>

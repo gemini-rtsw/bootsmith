@@ -19,9 +19,15 @@
 # repo history is read from there.
 %global profiles_repo %(pwd)/profiles
 
+# Build time (UTC) between the release number and the hash, so a later build
+# always sorts higher for rpm and dnf. With only the hash there, builds of one
+# release were ordered by their hash letters and `dnf upgrade` could pick an
+# older build. $BUILD_STAMP overrides it (for a reproducible rebuild).
+%define build_stamp %(if [ -n "$BUILD_STAMP" ]; then echo "$BUILD_STAMP"; else date -u +%%Y%%m%%d%%H%%M; fi)
+
 Name:           bootsmith
 Version:        %{specver}
-Release:        3.git%{git_hash}%{?dist}
+Release:        4.%{build_stamp}.git%{git_hash}%{?dist}
 Summary:        Bootsmith: VME crate boot console (runs as a container)
 
 License:        Proprietary
@@ -33,6 +39,10 @@ BuildRequires:  systemd-rpm-macros
 BuildRequires:  git
 Requires:       systemd
 Requires:       git
+# runuser: the unit pulls the private image as PULL_USER
+Requires:       util-linux
+# pull-image checks that ghcr.io answers before pulling (curl --connect-timeout)
+Requires:       curl
 Requires(pre):  shadow-utils
 
 %description
@@ -49,6 +59,26 @@ On first install /var/lib/bootsmith/profiles becomes a shallow clone of the
 bootsmith-config repo (its main branch at one commit), unpacked from this
 package, so no network is needed. Edit and verify a profile there, then git
 commit and git push. git fetch --unshallow fetches the full history.
+
+%package agent
+Summary:        Bootsmith agent: boot servers report what they have installed
+Requires:       rpm
+Requires:       systemd
+
+%description agent
+Runs on a boot server (mkotcsboot-lv1, mkorpmfs-lv1, ...) and tells Bootsmith
+which IOC builds are installed there, files changed since install (rpm -V),
+OS and kernel, free disk and the state of the NFS/TFTP services. Read-only on
+the host; standard-library Python (platform-python on EL8, python3 on EL9).
+
+Does not need the bootsmith package. Set BOOTSMITH_URL and BOOTSMITH_API_TOKEN
+in /etc/sysconfig/bootsmith-report, then:
+
+    bootsmith-report --dry-run        # see what would be sent
+    systemctl enable --now bootsmith-report.path bootsmith-report.timer
+
+It reports right after every dnf transaction (a systemd path unit watching
+dnf's history database: no polling) and checks in once a day.
 
 %prep
 %autosetup
@@ -79,7 +109,20 @@ tar -C profiles-repo -czf profiles-repo.tar.gz .
 install -Dpm 0644 bootsmith.service        %{buildroot}%{_unitdir}/bootsmith.service
 install -Dpm 0644 deploy/bootsmith.sysconfig %{buildroot}%{_sysconfdir}/sysconfig/bootsmith
 install -dm 0755 %{buildroot}%{_sharedstatedir}/bootsmith/profiles
+install -dm 0755 %{buildroot}%{_sharedstatedir}/bootsmith/state
+install -Dpm 0755 deploy/bootsmith-host-packages.sh %{buildroot}%{_libexecdir}/bootsmith/host-packages
+install -Dpm 0755 deploy/bootsmith-pull-image.sh %{buildroot}%{_libexecdir}/bootsmith/pull-image
+install -Dpm 0644 deploy/bootsmith-packages.service %{buildroot}%{_unitdir}/bootsmith-packages.service
+install -Dpm 0644 deploy/bootsmith-packages.path    %{buildroot}%{_unitdir}/bootsmith-packages.path
 install -Dpm 0644 profiles-repo.tar.gz       %{buildroot}%{_datadir}/bootsmith/profiles-repo.tar.gz
+# agent
+install -Dpm 0755 agent/bootsmith-report         %{buildroot}%{_bindir}/bootsmith-report
+install -Dpm 0644 agent/report.py                %{buildroot}%{_libexecdir}/bootsmith-agent/report.py
+install -Dpm 0644 agent/bootsmith-report.service %{buildroot}%{_unitdir}/bootsmith-report.service
+install -Dpm 0644 agent/bootsmith-report.timer   %{buildroot}%{_unitdir}/bootsmith-report.timer
+install -Dpm 0644 agent/bootsmith-report.path    %{buildroot}%{_unitdir}/bootsmith-report.path
+install -Dpm 0600 agent/bootsmith-report.sysconfig %{buildroot}%{_sysconfdir}/sysconfig/bootsmith-report
+install -dm 0755 %{buildroot}%{_sharedstatedir}/bootsmith-agent
 
 %pre
 getent group bootsmith >/dev/null || groupadd -r bootsmith
@@ -115,16 +158,39 @@ if [ ! -d "$d/.git" ]; then
 fi
 
 %preun
-%systemd_preun bootsmith.service
+%systemd_preun bootsmith.service bootsmith-packages.path
 
 %postun
 # No restart on upgrade: someone may be mid-way through booting a crate. The
 # new image takes effect on the next `systemctl restart bootsmith`.
-%systemd_postun bootsmith.service
+%systemd_postun bootsmith.service bootsmith-packages.path
+
+%post agent
+%systemd_post bootsmith-report.path bootsmith-report.timer
+
+%preun agent
+%systemd_preun bootsmith-report.path bootsmith-report.timer
+
+%postun agent
+%systemd_postun bootsmith-report.path bootsmith-report.timer
+
+%files agent
+%{_bindir}/bootsmith-report
+%{_libexecdir}/bootsmith-agent/
+%{_unitdir}/bootsmith-report.service
+%{_unitdir}/bootsmith-report.timer
+%{_unitdir}/bootsmith-report.path
+# Holds the API token: root-only, and kept across upgrades.
+%config(noreplace) %attr(0600,root,root) %{_sysconfdir}/sysconfig/bootsmith-report
+# Remembers which packages Bootsmith asked for.
+%dir %{_sharedstatedir}/bootsmith-agent
 
 %files
 # Not a config file: the unit carries the image tag, so upgrades must replace it.
 %{_unitdir}/bootsmith.service
+%{_unitdir}/bootsmith-packages.service
+%{_unitdir}/bootsmith-packages.path
+%{_libexecdir}/bootsmith/
 %config(noreplace) %{_sysconfdir}/sysconfig/bootsmith
 %dir %attr(0755,bootsmith,bootsmith) %{_sharedstatedir}/bootsmith
 # World-writable so operators can edit and commit without root. The app saves
@@ -133,8 +199,23 @@ fi
 # package, so upgrades never touch them.
 %dir %attr(0777,bootsmith,bootsmith) %{_sharedstatedir}/bootsmith/profiles
 %{_datadir}/bootsmith/profiles-repo.tar.gz
+# Event log, console history and deploy records: written by the app (the
+# bootsmith user), kept across upgrades, not owned by the package contents.
+%dir %attr(0755,bootsmith,bootsmith) %{_sharedstatedir}/bootsmith/state
 
 %changelog
+* Thu Dec 03 2026 Patrick Parks <patrick.parks@noirlab.edu> - 0.1.0-4
+- New bootsmith-agent subpackage: boot servers report installed builds,
+  changed files, disk and services to Bootsmith (timer and after dnf).
+- Update notice: Bootsmith shows when the repo has a newer bootsmith or
+  rpm-repo-mirror build, with install and rollback steps. Nothing installs
+  itself. bootsmith-packages.path records the installed versions (rpm -q)
+  after each dnf transaction: no polling.
+- Release carries the build time before the hash, so later builds always
+  sort higher for dnf.
+- The start-up image pull (only when the image is missing) waits for a
+  ghcr.io address that answers and retries; it runs as software.
+
 * Tue Oct 06 2026 Hawi Stecher <hawi.stecher@noirlab.edu> - 0.1.0-3
 - On first install, make the profiles directory a shallow clone of
   bootsmith-config shipped in this package; profiles are no longer

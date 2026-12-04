@@ -1,0 +1,13 @@
+# Once a day, so Bootsmith knows the agent is alive and sees disk space and
+# NFS/TFTP state even when nothing is installed. Installs are reported at once
+# by bootsmith-report.path, not by this timer.
+[Unit]
+Description=Daily check-in with Bootsmith
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=24h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

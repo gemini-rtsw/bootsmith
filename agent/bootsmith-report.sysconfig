@@ -1,0 +1,25 @@
+# Settings for bootsmith-report (bootsmith-agent package). Kept on upgrade.
+# After editing: sudo systemctl start bootsmith-report  (reports right away)
+
+# Where Bootsmith listens. Through the repo's port on mkoswgdkr-lv1 (needs
+# the rpm-repo-mirror bootsmith-report rule), or straight to Bootsmith:
+BOOTSMITH_URL=http://mkoswgdkr-lv1:8081/bootsmith
+#BOOTSMITH_URL=http://mkoswgdkr-lv1:8080
+
+# The token Bootsmith was started with (BOOTSMITH_API_TOKEN there).
+BOOTSMITH_API_TOKEN=
+
+# This server's name as the presets give it. Default: the short hostname.
+#SERVER=mkotcsboot-lv1
+
+# Packages to report. Bootsmith also answers with the packages its presets
+# install from this server, and those are added on their own.
+#PACKAGES=scs_mk gmoscc oiwfs pwfs
+
+# Where the IOCs are installed: free space is reported.
+DISK_PATHS=/gem_base /gemini
+
+# systemd units and Docker containers the crates need to boot.
+# mkotcsboot-lv1: CONTAINERS=nfsv2-tcs
+#SERVICES=nfs-server tftp.socket
+#CONTAINERS=nfsv2-tcs
