@@ -50,7 +50,7 @@ class TerminalServer:
 class Profile:
     """A saved VME target.
 
-    `loader_hint` is one of "auto", "ppcbug", "vxworks". The transport layer
+    `loader_hint` is one of "auto", "ppcbug", "vxworks", "motload". The transport layer
     treats it as advisory; auto-detect is run at the prompt regardless.
     `prompts` and `banners` let the user tweak per-target match strings without
     editing code (some PPCBug / Tornado versions print slightly different text).

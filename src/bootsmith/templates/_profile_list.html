@@ -394,6 +394,10 @@
     <h4>Boot params (VxWorks)</h4>
     {{ boot_param_fields("vxworks", schemas.get("vxworks", ()), {}) }}
   </template>
+  <template id="new-params-motload">
+    <h4>Boot params (MOTLoad GEVs)</h4>
+    {{ boot_param_fields("motload", schemas.get("motload", ()), {}) }}
+  </template>
   <template id="new-params-ppcbug">
     <h4>NIOT</h4>
     {{ boot_param_fields("ppcbug", ppcbug_niot_fields, {}) }}
