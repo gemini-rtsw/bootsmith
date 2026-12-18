@@ -1,4 +1,4 @@
-{% set boot_cmd = "NBO" if profile.loader_hint == "ppcbug" else "@" %}
+{% set boot_cmd = {"ppcbug": "NBO", "motload": "mot-script-boot"}.get(profile.loader_hint, "@") %}
 <h3>Booting {{ profile.name }}…</h3>
 <p class="hint">
   <code>{{ boot_cmd }}</code> sent. Watch the live serial pane above for

@@ -7,13 +7,14 @@ values back out.
 
 from __future__ import annotations
 
-from . import ppcbug, vxworks
+from . import motload, ppcbug, vxworks
 
 
 # Loader name (as stored in profile.loader_hint) -> ordered field list.
 SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
     "vxworks": vxworks.FIELDS_WITH_UNIT,
     "ppcbug": ppcbug.FIELDS,
+    "motload": motload.FIELDS,
 }
 
 # Human-facing label for the loader in the UI. Internal code keeps using the
@@ -21,12 +22,13 @@ SCHEMAS: dict[str, tuple[tuple[str, str], ...]] = {
 LOADER_LABELS: dict[str, str] = {
     "vxworks": "VxWorks",
     "ppcbug": "RTEMS / PPC",
+    "motload": "MOTLoad (MVME6100)",
 }
 
 
 def help_for(key: str) -> str:
     """Hover text for a boot-param key ('' when there is none)."""
-    return vxworks.FIELD_HELP.get(key, "")
+    return vxworks.FIELD_HELP.get(key) or motload.FIELD_HELP.get(key, "")
 
 
 def fields_for(loader: str) -> tuple[tuple[str, str], ...]:

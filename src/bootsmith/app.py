@@ -17,6 +17,7 @@ from markupsafe import escape
 from . import consolelog
 from . import diagram as diagram_mod
 from . import pipeline
+from . import motload as motload_mod
 from . import ppcbug as ppcbug_mod
 from . import profiles as profiles_mod
 from . import schemas as schemas_mod
@@ -40,6 +41,8 @@ def _driver_for(loader: str):
         return vxworks_mod
     if loader == "ppcbug":
         return ppcbug_mod
+    if loader == "motload":
+        return motload_mod
     return None
 
 
@@ -1460,7 +1463,7 @@ def create_app() -> Flask:
 
     @app.post("/params/push")
     def params_push():
-        """Push the saved profile boot_params to the board (VxWorks only).
+        """Push the saved profile boot_params to the board (VxWorks, MOTLoad).
 
         PPCBug uses the split NIOT/ENV push routes instead, so its push
         button is on the action bar via /params/push/niot|env.
@@ -1769,6 +1772,9 @@ def create_app() -> Flask:
                 driver.boot(sess.transport)
             except ConnectionError as e:
                 return _error(f"WTI session is dead during boot: {e}."), 502
+            except RuntimeError as e:
+                # MOTLoad: no boot script on the board, nothing was sent.
+                return _error(str(e)), 409
             finally:
                 sess.push_lock.release()
             # The board is leaving its boot prompt. Without this the watcher
