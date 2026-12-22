@@ -528,7 +528,7 @@
         if (rebootBtn) rebootBtn.disabled = rebootBtn.dataset.hasReboot !== "1"
           || j.state === "at_prompt" || j.state === "aborting";
         if (paramsContainer && j.state === "at_prompt"
-            && (j.loader === "vxworks" || j.loader === "ppcbug")) {
+            && (j.loader === "vxworks" || j.loader === "ppcbug" || j.loader === "motload")) {
           if (paramsLoadedForLoader !== j.loader) {
             paramsLoadedForLoader = j.loader;
             paramsContainer.innerHTML = '<p class="hint">Loading saved params...</p>';

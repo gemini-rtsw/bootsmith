@@ -8,4 +8,9 @@
     On PPCBug, both <code>.</code> and the literal <code>NULL</code> mean
     "no value" (e.g. for Boot/Argument File Name).
   {% endif %}
+  {% if profile.loader_hint == "motload" %}
+    On MOTLoad only the values that differ from the board are written,
+    one <code>gevEdit</code> each; <code>.</code> (clear) is not supported
+    and <code>mot-script-boot</code> is never written.
+  {% endif %}
 </p>

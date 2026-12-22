@@ -4,7 +4,7 @@
          data-confirm-system="{{ system }}"
          data-confirm-preset="{{ profile.name }}"
          data-confirm-console="{{ terminal_server.name }} &mdash; {{ terminal_server.host }}:{{ terminal_server.port }}">
-  {% set boot_label = "Boot (NBO)" if profile.loader_hint == "ppcbug" else "Boot (@)" %}
+  {% set boot_label = {"ppcbug": "Boot (NBO)", "motload": "Boot (script)"}.get(profile.loader_hint, "Boot (@)") %}
   <div class="session-header">
     <h2>{{ system }}</h2>
     <span class="meta">{{ terminal_server.name }} &mdash; {{ terminal_server.host }}:{{ terminal_server.port }}</span>

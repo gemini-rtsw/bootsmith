@@ -58,7 +58,23 @@ VXWORKS = LoaderPatterns(
     abort=b" ",
 )
 
-ALL: tuple[LoaderPatterns, ...] = (PPCBUG, VXWORKS)
+MOTLOAD = LoaderPatterns(
+    name="motload",
+    # MOTLoad (MVME6100) prints "MOTLoad RTOS Version 2.0" at power-up, then
+    # "Boot Script - Press <ESC> to Bypass, <SPC> to Continue" before it
+    # runs mot-script-boot (PCS console, TED 2026-12-02). Not the prompt
+    # "MVME6100>", and not tftpGet's own "Network Boot File Load Start -
+    # Press <ESC> to Bypass", which shows while a Boot is under way.
+    banner=re.compile(rb"(MOTLoad RTOS Version|Boot Script - Press <ESC> to Bypass)"),
+    prompt=re.compile(rb"(?:MVME\d{4}|MOTLoad)>\s*$"),
+    # ESC bypasses the boot script (the banner says so).
+    abort=b"\x1b",
+)
+
+# MOTLoad first: its power-up also prints "Copyright Motorola", which the
+# PPCBug banner matches. Ordering only helps when both lines arrive in one
+# read, so MOTLoad presets should set loader_hint "motload", not "auto".
+ALL: tuple[LoaderPatterns, ...] = (MOTLOAD, PPCBUG, VXWORKS)
 
 
 def with_overrides(base: LoaderPatterns, overrides: dict) -> LoaderPatterns:
